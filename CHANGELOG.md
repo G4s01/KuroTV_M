@@ -188,7 +188,6 @@ e questo progetto aderisce al [Semantic Versioning](https://semver.org/lang/it/)
 
 Minor Player Fixes
 
-## [1.0.0] - 2026-11-28
+## [1.0.0] - 2026-12-02
 
-PLAYER GESTURES
-BATTERY SETTINGS
+MAL_Settings Sync & Sync Profile Management

@@ -26,6 +26,7 @@ import {
   MalAuthService,
   MalSyncService,
   addMalDataListener,
+  addMalSettingsListener,
   clearMalIgnoredAnimeIds,
   getEffectiveMalClientId,
   getMalIgnoredAnimeIds,
@@ -114,8 +115,14 @@ export const MalSettingsModal: React.FC<MalSettingsModalProps> = ({
   }, [isVisible, refreshModalState]);
 
   React.useEffect(() => {
-    const unsub = addMalDataListener(refreshModalState);
-    return unsub;
+    const unsubData = addMalDataListener(refreshModalState);
+    const unsubSettings = addMalSettingsListener((nextSettings) => {
+      setSettings(nextSettings);
+    });
+    return () => {
+      unsubData();
+      unsubSettings();
+    };
   }, [refreshModalState]);
 
   const handleClose = React.useCallback(() => {

@@ -7,6 +7,7 @@ import {
 } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { settingsStyles as styles } from './settings.styles';
 import { SyncManager, KUROSYNC_GITHUB_REPO_URL, type SyncStatus } from '@/services/sync';
@@ -38,6 +39,7 @@ function formatSyncTime(timestamp: number | null): string {
 }
 
 export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ theme }) => {
+  const router = useRouter();
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => SyncManager.getStatus());
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [connectModalInitialTab, setConnectModalInitialTab] = useState<'qr' | 'manual'>('qr');
@@ -211,6 +213,51 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
               {formatSyncTime(syncStatus.lastSyncTime)}
             </Text>
           </View>
+
+          {/* Dedicated Web Sessions & Devices Screen Entry */}
+          <Pressable
+            style={({ pressed }) => [
+              styles.syncNavRow,
+              {
+                backgroundColor: pressed ? `${theme.colors.primary}15` : theme.colors.card,
+                borderColor: theme.colors.border,
+              },
+            ]}
+            onPress={() => {
+              Haptics.selectionAsync().catch(() => {});
+              router.push('/settings/devices' as any);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="ACCESSI WEB E DISPOSITIVI"
+          >
+            <View style={styles.syncNavRowLeft}>
+              <Ionicons name="shield-checkmark-outline" size={18} color={theme.colors.primary} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[styles.syncNavRowTitle, { color: theme.colors.text }]}>
+                  ACCESSI WEB & DISPOSITIVI
+                </Text>
+                <Text style={[styles.syncNavRowSubtitle, { color: theme.colors.textMuted }]}>
+                  GESTISCI SESSIONI WEB, TV E TELEFONI
+                </Text>
+              </View>
+            </View>
+            <View style={styles.categoryRight}>
+              <View
+                style={[
+                  styles.categoryBadge,
+                  {
+                    backgroundColor: `${theme.colors.primary}18`,
+                    borderColor: `${theme.colors.primary}44`,
+                  },
+                ]}
+              >
+                <Text style={[styles.categoryBadgeText, { color: theme.colors.primary }]}>
+                  SESSIONI
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={theme.colors.textMuted} />
+            </View>
+          </Pressable>
 
           {/* Feedback or error notice */}
           {syncFeedback ? (

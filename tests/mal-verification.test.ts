@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import * as WebBrowser from 'expo-web-browser';
 import { AppStorage, StorageKeys } from '../src/services/storage/app-storage';
 import {
+  addMalSettingsListener,
   MalAuthError,
   MalAuthService,
   MalClient,
@@ -46,6 +47,7 @@ import {
   shouldRevokeMalSessionOnRefreshError,
 } from '../src/services/mal';
 import { mergeLocalAndRemote } from '../src/services/sync/merge';
+import { normalizeMalSettings } from '../src/services/sync/types';
 import { SyncManager } from '../src/services/sync/sync-manager';
 import { isMalAuthCallbackDeepLink, resolveSystemDeepLinkPath } from '../src/services/sync/deep-link';
 import { redirectSystemPath } from '../app/+native-intent';
@@ -1388,15 +1390,31 @@ export async function runMalVerificationTests(): Promise<void> {
       !kuroSyncMgrSrc.includes('MAL_LIST_CACHE') &&
         !kuroSyncMgrSrc.includes('MAL_PENDING_UPDATES') &&
         !kuroSyncMgrSrc.includes('MAL_WATCHED_HIGHWATER') &&
-        !kuroSyncMgrSrc.includes('MAL_SETTINGS') &&
-        !kuroSyncMgrSrc.includes('MAL_ID_MAP'),
-      'KuroSync sync-manager deve sincronizzare esclusivamente malAuth e mai liste/impostazioni/highwater MAL'
+        !kuroSyncMgrSrc.includes('MAL_ID_MAP') &&
+        !kuroSyncMgrSrc.includes('MAL_IGNORED_ANIME_IDS'),
+      'KuroSync sync-manager non deve mai sincronizzare liste, coda pendente, highwater, idMap o anime ignorati MAL'
     );
     assert(
       kuroSyncMgrSrc.includes('getMalAuthSyncRecordForScope') &&
         kuroSyncMgrSrc.includes('applyRemoteMalAuthRecordForScope') &&
-        kuroSyncMgrSrc.includes('clearSyncedMalProfileData'),
-      'KuroSync sync-manager deve gestire malAuth per-profilo con capability detection'
+        kuroSyncMgrSrc.includes('clearSyncedMalProfileData') &&
+        kuroSyncMgrSrc.includes('getMalSettings') &&
+        kuroSyncMgrSrc.includes('saveMalSettings') &&
+        kuroSyncMgrSrc.includes('malSettings'),
+      'KuroSync sync-manager deve gestire sia malAuth che sharedSettings.malSettings per-profilo'
+    );
+
+    const malSettingsModalListenerSrc = fs.readFileSync(path.join(projectRoot, 'src/components/mal/MalSettingsModal.tsx'), 'utf-8');
+    assert(
+      malSettingsModalListenerSrc.includes('addMalDataListener') &&
+        malSettingsModalListenerSrc.includes('addMalSettingsListener'),
+      'MalSettingsModal deve ascoltare sia addMalDataListener sia addMalSettingsListener per aggiornarsi su pull remoti'
+    );
+    const malSummaryCardListenerSrc = fs.readFileSync(path.join(projectRoot, 'src/components/mal/MalSyncSummaryCard.tsx'), 'utf-8');
+    assert(
+      malSummaryCardListenerSrc.includes('addMalDataListener') &&
+        malSummaryCardListenerSrc.includes('addMalSettingsListener'),
+      'MalSyncSummaryCard deve ascoltare sia addMalDataListener sia addMalSettingsListener'
     );
 
     // -------------------------------------------------------------------------
@@ -1731,8 +1749,10 @@ export async function runMalVerificationTests(): Promise<void> {
     // -------------------------------------------------------------------------
     resetMalTestEnvironment();
 
-    // 12a. Parità contrattuale e schema contro _kurosync_ref
-    const refRoot = path.join(projectRoot, '_kurosync_ref');
+    // 12a. Parità contrattuale e schema contro _KuroTV_S_ref
+    const refRoot = fs.existsSync(path.join(projectRoot, '_KuroTV_S_ref'))
+      ? path.join(projectRoot, '_KuroTV_S_ref')
+      : path.join(projectRoot, '_kurosync_ref');
     if (fs.existsSync(refRoot)) {
       const mig003 = fs.readFileSync(path.join(refRoot, 'migrations/0003_mal_auth.sql'), 'utf-8');
       assert(mig003.includes('CREATE TABLE IF NOT EXISTS mal_auth'), '0003_mal_auth.sql deve creare mal_auth');
@@ -1742,13 +1762,25 @@ export async function runMalVerificationTests(): Promise<void> {
 
       const refTypes = fs.readFileSync(path.join(refRoot, 'packages/sync-client/src/types.ts'), 'utf-8').replace(/"/g, "'");
       const mobileTypes = fs.readFileSync(path.join(projectRoot, 'src/services/sync/types.ts'), 'utf-8').replace(/"/g, "'");
-      for (const symbol of ['MalAuthSyncRecord', 'malAuth?: MalAuthSyncRecord | null;', "'mal_auth'", "'shared_settings'"]) {
-        assert(refTypes.includes(symbol), `_kurosync_ref types.ts deve definire ${symbol}`);
+      for (const symbol of [
+        'MalAuthSyncRecord',
+        'malAuth?: MalAuthSyncRecord | null;',
+        'normalizeMalSettings',
+        'malSettings?: MalSettings;',
+        "'mal_auth'",
+        "'shared_settings'",
+      ]) {
+        assert(refTypes.includes(symbol), `_KuroTV_S_ref types.ts deve definire ${symbol}`);
         assert(mobileTypes.includes(symbol), `KuroTV_M sync/types.ts deve allinearsi su ${symbol}`);
       }
 
+      const refMerge = fs.readFileSync(path.join(refRoot, 'packages/sync-client/src/merge.ts'), 'utf-8');
+      const mobileMerge = fs.readFileSync(path.join(projectRoot, 'src/services/sync/merge.ts'), 'utf-8');
+      assert(refMerge.includes('normalizeMalSettings'), '_KuroTV_S_ref merge.ts deve normalizzare sharedSettings.malSettings');
+      assert(mobileMerge.includes('normalizeMalSettings'), 'KuroTV_M merge.ts deve normalizzare sharedSettings.malSettings');
+
       const refSyncRoute = fs.readFileSync(path.join(refRoot, 'src/worker/routes/sync.ts'), 'utf-8');
-      assert(refSyncRoute.includes('malAuth,'), '_kurosync_ref GET /api/sync/pull deve esporre sempre la chiave malAuth');
+      assert(refSyncRoute.includes('malAuth,'), '_KuroTV_S_ref GET /api/sync/pull deve esporre sempre la chiave malAuth');
     }
 
     // 12b. mergeLocalAndRemote parity checks for all 'mal_auth' key variants & null preservation
@@ -1823,6 +1855,127 @@ export async function runMalVerificationTests(): Promise<void> {
     assert.strictEqual(mergeMaxAltTombWins.state.malAuth, null, 'Il timestamp maggiore tra default e malAuth deve vincere');
     assert.strictEqual(mergeMaxAltTombWins.appliedDeletions, 1);
 
+    // 12b-bis. mergeLocalAndRemote & normalizeMalSettings parity (no fabrication on legacy payload)
+    const legacyMerge = mergeLocalAndRemote(
+      {
+        favorites: [],
+        continueWatching: [],
+        watchHistory: [],
+        watchProgress: [],
+        sharedSettings: { videoServer: 'AnimeWorld' },
+        searchHistory: [],
+      },
+      {
+        serverTime: 9000,
+        deltas: {
+          favorites: [],
+          continueWatching: [],
+          watchHistory: [],
+          watchProgress: [],
+          sharedSettings: { playbackSpeed: 1.25 },
+          searchHistory: [],
+        },
+        tombstones: [],
+      }
+    );
+    assert.strictEqual(
+      'malSettings' in legacyMerge.state.sharedSettings,
+      false,
+      'Payload legacy privi di malSettings non devono fabbricare la chiave in sharedSettings'
+    );
+
+    const normalizedFromRemote = mergeLocalAndRemote(
+      {
+        favorites: [],
+        continueWatching: [],
+        watchHistory: [],
+        watchProgress: [],
+        sharedSettings: {
+          malSettings: normalizeMalSettings({ autoSyncMode: 'off', watchingThresholdEpisodes: 3 }),
+        },
+        searchHistory: [],
+      },
+      {
+        serverTime: 9100,
+        deltas: {
+          favorites: [],
+          continueWatching: [],
+          watchHistory: [],
+          watchProgress: [],
+          sharedSettings: {
+            malSettings: {
+              autoSyncOnComplete: true,
+              watchingThresholdEnabled: true,
+              watchingThresholdEpisodes: 99, // clamps to MAX (24)
+              audioPreference: 'ita',
+            } as any,
+          },
+          searchHistory: [],
+        },
+        tombstones: [],
+      },
+      [],
+      {
+        sharedSettings: {
+          malSettings: {
+            autoSyncMode: 'completed_only',
+            watchingThresholdEpisodes: 6,
+          },
+        },
+      }
+    );
+    assert.strictEqual(
+      normalizedFromRemote.state.sharedSettings.malSettings?.autoSyncMode,
+      'completed_only',
+      'Mutazione locale pendente sharedSettings.malSettings deve prevalere sul remoto'
+    );
+    assert.strictEqual(
+      normalizedFromRemote.state.sharedSettings.malSettings?.watchingThresholdEpisodes,
+      6
+    );
+    const remoteClampCheck = normalizeMalSettings({
+      autoSyncOnComplete: true,
+      watchingThresholdEnabled: true,
+      watchingThresholdEpisodes: 99,
+      audioPreference: 'invalid' as any,
+    });
+    assert.strictEqual(remoteClampCheck.autoSyncMode, 'episodes');
+    assert.strictEqual(remoteClampCheck.watchingThresholdEpisodes, 24);
+    assert.strictEqual(remoteClampCheck.audioPreference, 'ask');
+
+    // saveMalSettings mutation scoping & anti-loop guard
+    resetMalTestEnvironment();
+    saveMalSettings({ autoSyncMode: 'completed_only' }, 'local');
+    assert.strictEqual(
+      AppStorage.getPendingSyncMutations().sharedSettings,
+      undefined,
+      'saveMalSettings in scope local non deve registrare mutazioni KuroSync'
+    );
+    AppStorage.setString(StorageKeys.SYNC_SERVER_URL, 'https://kurosync.test');
+    AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, 'dev-scope-tok');
+    AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, 'prof-1');
+    let observedSettingsEvents = 0;
+    const unsubSettings = addMalSettingsListener(() => {
+      observedSettingsEvents += 1;
+    });
+    saveMalSettings({ autoSyncMode: 'episodes', watchingThresholdEnabled: true, watchingThresholdEpisodes: 5 }, 'prof-1');
+    SyncManager.cancelAutoSync();
+    assert.strictEqual(
+      AppStorage.getPendingSyncMutations().sharedSettings?.malSettings?.autoSyncMode,
+      'episodes',
+      'saveMalSettings locale nello scope attivo connesso deve registrare sharedSettings.malSettings'
+    );
+    AppStorage.clearPendingSyncMutations();
+    const beforeRemoteEvents = observedSettingsEvents;
+    saveMalSettings({ autoSyncMode: 'completed_only', audioPreference: 'ita' }, 'prof-1', true);
+    assert.strictEqual(
+      AppStorage.getPendingSyncMutations().sharedSettings,
+      undefined,
+      'saveMalSettings con isRemoteSync=true non deve emettere mutazioni pendenti (zero loop)'
+    );
+    assert(observedSettingsEvents > beforeRemoteEvents, 'saveMalSettings con isRemoteSync=true deve notificare i listener UI');
+    unsubSettings();
+
     // 12c. AppStorage tombstone variants ('default', 'malAuth', 'malauth') & deletion ordering
     AppStorage.clearKnownTombstones();
     AppStorage.clearPendingSyncMutations();
@@ -1887,12 +2040,36 @@ export async function runMalVerificationTests(): Promise<void> {
       name: string;
       malAuth: any | null;
       malServerUpdatedAt: number;
+      sharedSettings: Record<string, any>;
+      sharedSettingsUpdatedAt: number;
       tombstones: Array<{ type: string; key: string; deletedAt: number; serverDeletedAt: number }>;
     };
 
     const serverProfiles = new Map<string, MockServerProfileState>([
-      ['prof-1', { id: 'prof-1', name: 'Marco', malAuth: null, malServerUpdatedAt: 0, tombstones: [] }],
-      ['prof-2', { id: 'prof-2', name: 'Giulia', malAuth: null, malServerUpdatedAt: 0, tombstones: [] }],
+      [
+        'prof-1',
+        {
+          id: 'prof-1',
+          name: 'Marco',
+          malAuth: null,
+          malServerUpdatedAt: 0,
+          sharedSettings: {},
+          sharedSettingsUpdatedAt: 0,
+          tombstones: [],
+        },
+      ],
+      [
+        'prof-2',
+        {
+          id: 'prof-2',
+          name: 'Giulia',
+          malAuth: null,
+          malServerUpdatedAt: 0,
+          sharedSettings: {},
+          sharedSettingsUpdatedAt: 0,
+          tombstones: [],
+        },
+      ],
     ]);
     const sessionBindings = new Map<string, string>([
       ['devA-tok', 'prof-1'],
@@ -1982,12 +2159,16 @@ export async function runMalVerificationTests(): Promise<void> {
         const activeTombs = prof.tombstones
           .filter((t) => since <= 0 || t.serverDeletedAt > since || t.deletedAt > since)
           .map((t) => ({ type: t.type, key: t.key, deletedAt: t.deletedAt }));
+        const sharedDelta =
+          Object.keys(prof.sharedSettings).length > 0 && (since <= 0 || prof.sharedSettingsUpdatedAt > since)
+            ? prof.sharedSettings
+            : {};
         const deltas: any = {
           favorites: [],
           continueWatching: [],
           watchHistory: [],
           watchProgress: [],
-          sharedSettings: {},
+          sharedSettings: sharedDelta,
           searchHistory: [],
         };
         if (!legacyServerMode) {
@@ -2029,6 +2210,14 @@ export async function runMalVerificationTests(): Promise<void> {
               }
             }
           }
+        }
+
+        if (jsonBody.sharedSettings && typeof jsonBody.sharedSettings === 'object' && Object.keys(jsonBody.sharedSettings).length > 0) {
+          prof.sharedSettings = {
+            ...prof.sharedSettings,
+            ...jsonBody.sharedSettings,
+          };
+          prof.sharedSettingsUpdatedAt = now;
         }
 
         if (jsonBody.malAuth && typeof jsonBody.malAuth === 'object') {
@@ -2090,8 +2279,10 @@ export async function runMalVerificationTests(): Promise<void> {
           StorageKeys.SYNC_IS_ENABLED,
           getMalScopedKey(StorageKeys.MAL_CLIENT_ID, 'prof-1'),
           getMalScopedKey(StorageKeys.MAL_AUTH_SESSION, 'prof-1'),
+          getMalScopedKey(StorageKeys.MAL_SETTINGS, 'prof-1'),
           getMalScopedKey(StorageKeys.MAL_CLIENT_ID, 'prof-2'),
           getMalScopedKey(StorageKeys.MAL_AUTH_SESSION, 'prof-2'),
+          getMalScopedKey(StorageKeys.MAL_SETTINGS, 'prof-2'),
         ];
         for (const k of keys) {
           out[k] = AppStorage.getString(k);
@@ -2152,16 +2343,40 @@ export async function runMalVerificationTests(): Promise<void> {
 
       const loginDevA = await MalAuthService.startLogin(TEST_CLIENT_ID);
       assert.strictEqual(loginDevA.ok, true);
+      saveMalSettings({
+        autoSyncMode: 'completed_only',
+        watchingThresholdEnabled: true,
+        watchingThresholdEpisodes: 7,
+        audioPreference: 'ita',
+      });
+      saveMalListCache({
+        updatedAt: mockClock,
+        watching: [{ malId: 1, title: 'Local Only', watchedEpisodes: 1, numEpisodes: 12, status: 'watching', score: 8, updatedAt: '' }],
+        plan_to_watch: [],
+        completed: [],
+      });
+      addMalIgnoredAnimeIds(['anime-local-9999']);
       SyncManager.cancelAutoSync();
       const pushDevA = await SyncManager.pushPending(true);
-      assert.strictEqual(pushDevA.ok, true, 'Device A deve fare push di malAuth su prof-1');
+      assert.strictEqual(pushDevA.ok, true, 'Device A deve fare push di malAuth e sharedSettings.malSettings su prof-1');
 
       const pushedA = capturedPushPayloads[capturedPushPayloads.length - 1];
       assert.strictEqual(pushedA.payload.malAuth?.accessToken, 'devA-initial-acc');
       assert.strictEqual(pushedA.payload.malAuth?.username, 'devA_mal');
-      assert(!pushedA.payload.sharedSettings?.malSettings, 'sharedSettings non deve mai contenere impostazioni MAL');
+      assert.strictEqual(pushedA.payload.sharedSettings?.malSettings?.autoSyncMode, 'completed_only');
+      assert.strictEqual(pushedA.payload.sharedSettings?.malSettings?.watchingThresholdEnabled, true);
+      assert.strictEqual(pushedA.payload.sharedSettings?.malSettings?.watchingThresholdEpisodes, 7);
+      assert.strictEqual(pushedA.payload.sharedSettings?.malSettings?.audioPreference, 'ita');
+      assert.strictEqual(
+        'malSettings' in AppStorage.getSettings(),
+        false,
+        'AppStorage.getSettings() (APP_SETTINGS) non deve duplicare malSettings'
+      );
       assert(!('malListCache' in pushedA.payload), 'Payload push non deve mai contenere liste MAL');
       assert(!('malWatchedHighwater' in pushedA.payload), 'Payload push non deve mai contenere highwater MAL');
+      assert(!('malIdMap' in pushedA.payload), 'Payload push non deve mai contenere idMap MAL');
+      assert(!('malPendingUpdates' in pushedA.payload), 'Payload push non deve mai contenere coda MAL');
+      assert(!('malIgnoredAnimeIds' in pushedA.payload), 'Payload push non deve mai contenere anime ignorati MAL');
 
       // Snapshot Device A, wipe sync/profile storage to simulate fresh Device B connecting to prof-1
       const snapA = snapshotDeviceState();
@@ -2174,6 +2389,20 @@ export async function runMalVerificationTests(): Promise<void> {
       assert.strictEqual(MalAuthService.isConnected(), true, 'Device B su prof-1 deve idratarsi automaticamente con account MAL di DevA');
       assert.strictEqual(MalAuthService.getStatus().username, 'devA_mal');
       assert.strictEqual(MalAuthService.getSession()?.accessToken, 'devA-initial-acc');
+      const devBMalSettings = getMalSettings('prof-1');
+      assert.strictEqual(devBMalSettings.autoSyncMode, 'completed_only', 'Bootstrap since=0 deve idratare malSettings remote senza sovrascriverle coi default');
+      assert.strictEqual(devBMalSettings.watchingThresholdEpisodes, 7);
+      assert.strictEqual(devBMalSettings.audioPreference, 'ita');
+      assert.strictEqual(
+        AppStorage.getPendingSyncMutations().sharedSettings,
+        undefined,
+        'Applicazione malSettings remote su Device B non deve generare loop di mutazioni'
+      );
+      assert.strictEqual(
+        serverProfiles.get('prof-1')?.sharedSettings?.malSettings?.autoSyncMode,
+        'completed_only',
+        'Bootstrap Device B non deve sovrascrivere le impostazioni remote già sul server'
+      );
 
       // Incremental pull when deltas.malAuth === null (unchanged since watermark) preserves DevB session
       const incPullB = await SyncManager.pullDelta();
@@ -2281,12 +2510,20 @@ export async function runMalVerificationTests(): Promise<void> {
       } as any);
       const loginP2 = await MalAuthService.startLogin(TEST_CLIENT_ID);
       assert.strictEqual(loginP2.ok, true);
+      saveMalSettings({
+        autoSyncMode: 'episodes',
+        watchingThresholdEnabled: false,
+        watchingThresholdEpisodes: 2,
+        audioPreference: 'sub',
+      });
       SyncManager.cancelAutoSync();
 
       const switchedBackToP1 = await SyncManager.switchProfile('prof-1', 'Marco');
       assert.strictEqual(switchedBackToP1, true);
       assert.strictEqual(MalAuthService.getStatus().username, 'devB_relogin', 'Ritornando a prof-1 si ripristina l account MAL di prof-1');
+      assert.strictEqual(getMalSettings('prof-1').audioPreference, 'ita', 'prof-1 deve preservare le proprie impostazioni MAL');
       assert.strictEqual(serverProfiles.get('prof-2')?.malAuth?.username, 'giulia_profile_mal', 'prof-2 deve aver salvato il proprio account MAL su server');
+      assert.strictEqual(serverProfiles.get('prof-2')?.sharedSettings?.malSettings?.audioPreference, 'sub', 'prof-2 deve aver salvato le proprie impostazioni MAL su server');
 
       // SyncManager.disconnect() wipes synced prof-1 tokens & returns cleanly to untouched 'local' scope
       await SyncManager.disconnect();

@@ -379,7 +379,7 @@ Prima di ogni commit o push è obbligatorio verificare la conformità tramite:
    - Preservazione Orientamento Player (Landscape & Portrait tra episodi su `handleNavigateToEpisode`, OSD e notifiche, parametro di rotta `orientation` e `lastPlayerOrientation`), Rilevamento Buffering/Stall con Watchdog su `timeUpdate` (1.2s) e Contromisure Anti-Duplicazione Tastiere Terze Android (Fleksy, SwiftKey, Emoji Keyboard / Ekatox: rimozione `textTransform`, flag IME nativi, memoizzazione e disaccoppiamento debounced di `HomeSearchHeader`).
    - TextInput Decoupled Anti-Drop per Digitazione Veloce su Tastiere Terze Android (`defaultValue` non controllato per eliminare i reset forzati da `value={localText}`, `setLocalText` limitato alle sole transizioni vuoto/non-vuoto con 0 re-render su digitazione continua, tracking sincrono `isTypingRef` e `lastPropagatedQueryRef` per inibire i reset spuri al commit asincrono del genitore durante lo spamming veloce, `autoFocus` condizionato, rimontaggio `key={inputKey}` circoscritto alle sole selezioni esterne da cronologia), Generazione Automatica ed Esclusiva del Changelog da `build-release.sh` in `src/constants/changelog.ts` (con eliminazione delle note descrittive statiche e visualizzazione esclusiva delle release notes) e Allineamento Migrazioni D1 Cloudflare KuroSync (`0002_server_replication_cursor.sql` con applicazione colonne `server_deleted_at` e `server_updated_at` risolvendo l'errore SQLite 500 su push delta).
    - Live Keyframe Scrubbing, Time-Scrubbing HUD OLED & Quantizzazione Thumbnail (`[38/39]`) e Visualizzazione Capitoli sulla Timeline AniSkip in Stile YouTube (`[39/39]`).
-2. `node --experimental-strip-types --loader ./tests/test-loader.mjs tests/mal-verification.test.ts`: Suite dedicata all'integrazione **MyAnimeList API v2 + KuroSync `malAuth`** (PKCE `plain`, deep-link OAuth, mapping `detail.malId`, diff/PTW/highwater, `autoSyncMode`, soglia *Watching* `1–24`, isolamento per profilo, sync auth-only `malAuth`/`'mal_auth'`, parità contrattuale con `_kurosync_ref` e verifiche statiche anti-leak).
+2. `node --experimental-strip-types --loader ./tests/test-loader.mjs tests/mal-verification.test.ts`: Suite dedicata all'integrazione **MyAnimeList API v2 + KuroSync `malAuth` & `sharedSettings.malSettings`** (PKCE `plain`, deep-link OAuth, mapping `detail.malId`, diff/PTW/highwater, `autoSyncMode`, soglia *Watching* `1–24`, isolamento per profilo, sync `malAuth`/`'mal_auth'` + `sharedSettings.malSettings`, parità contrattuale con `_KuroTV_S_ref` e verifiche statiche anti-leak).
 3. `npx expo export --platform android`: Verifica dell'assenza di errori di bundle e corretta generazione del bytecode Hermes.
 
 ---
@@ -426,10 +426,11 @@ Prima di ogni commit o push è obbligatorio verificare la conformità tramite:
    - **Hub Principale Snello (`app/(tabs)/settings.tsx`)**:
      - **Hero Card KuroSync & Profilo**: In cima all'Hub, espone avatar circolare del profilo attivo con iniziale o icona di accesso, nome profilo, indicatore di stato sincrono (pallino verde `CONNESSO`, spinner `SINCRONIZZAZIONE`, grigio `OFFLINE`), nome server host, pulsante rapido `CAMBIA` (apre `SyncProfileModal`) o `ACCEDI` (`SyncConnectModal`), ed eventuale alert compatto per nuovi aggiornamenti con redirect ad `about.tsx`.
      - **Righe Categoria Ricche (`SettingsCategoryRow.tsx`)**: Lista modulare a 7 schede con icona tematica, titolo monospace, sottotitolo dinamico di stato in tempo reale da MMKV/servizi e chevron destra con touch target $\ge 56$dp.
-   - **Le 7 Sotto-pagine Dedicate nello Stack Nativo (`app/settings/*`, animazione `slide_from_right`)**:
+   - **Le 8 Sotto-pagine Dedicate nello Stack Nativo (`app/settings/*`, animazione `slide_from_right`)**:
      1. `appearance.tsx` (*APPARENZA*): Tema OLED/Pikachu/Orchid/Rainbow con toggle Dark/Light al tocco e Navbar Android (Auto-hide con swipe vs Sempre visibile);
      2. `playback.tsx` (*PLAYER*): AniSkip completo (`AniSkipSlider` per Auto/Manual/Disabled, `AniSkipDurationSlider` 5s-60s/∞, chip sezioni Intro/Recap/Outro);
-     3. `sync.tsx` (*SINCRONIA*): KuroSync completo (`SyncSettingsCard`, stato backend D1, pairing TV via QR/PIN, sync delta manuale) + riepilogo profilo MAL (`MalSyncSummaryCard`);
+     3. `sync.tsx` (*SINCRONIA*): KuroSync completo (`SyncSettingsCard`, stato backend D1, pairing TV via QR/PIN, sync delta manuale, ingresso ad `ACCESSI WEB & DISPOSITIVI`) + riepilogo profilo MAL (`MalSyncSummaryCard`);
+     4. `devices.tsx` (*ACCESSI WEB & DISPOSITIVI*): Sotto-pagina dedicata (`SyncDevicesCard.tsx`) per monitorare/rinominare/disconnettere sessioni console Web, Android TV e mobile con filtri rapidi, blocco revoca bulk Web e `ConfirmModal`;
      4. `downloads.tsx` (*DOWNLOAD*): Gestione download SAF personalizzato, switch Wi-Fi only, monitoraggio memoria e svuotamento con `ConfirmModal`;
      5. `source.tsx` (*SORGENTE*): TLD AnimeWorld (.ac, .so, .tv), URL personalizzato e avvisi inline;
      6. `history.tsx` (*CRONOLOGIA*): Conservazione cronologia visioni e ricerche stile Google con `HistorySlider` e cancellazione con `ConfirmModal`;
@@ -457,9 +458,9 @@ Kuro Mobile integra il client nativo **KuroSync** per la sincronizzazione del ca
   - `continueWatching`: Visioni in corso con progressione temporale e preservazione dello stato *IN PARI* (`isCaughtUp`);
   - `watchHistory`: Cronologia globale con limite a 100 elementi, preservando l'ordinamento cronologico decrescente;
   - `watchProgress`: Mappe di avanzamento discrete per ciascuna puntata sotto `user.progress.<animeId>.<episodeNumber>`;
-  - `sharedSettings`: Impostazioni cross-device (AniSkip, server di default, soglie ending, retention policy);
+  - `sharedSettings`: Impostazioni cross-device (AniSkip, server di default, soglie ending, retention policy e impostazioni MyAnimeList per-profilo `sharedSettings.malSettings` sincronizzate via `saveMalSettings(..., isRemoteSync)` senza duplicarle in `StorageKeys.APP_SETTINGS`);
   - `searchHistory`: Cronologia ricerche Google-style (con limite a 50 voci e ordinamento discendente);
-  - `malAuth`: **Esclusivamente** le credenziali OAuth MyAnimeList del profilo attivo (`profileId?`, `clientId`, `accessToken`, `refreshToken`, `expiresAt`, `tokenType`, `username?`, `userId?`, `picture?`, `updatedAt`) con scope isolato per `profile_id` e capability check sul server. **Mai** sincronizzare `MAL_LIST_CACHE`, `MAL_PENDING_UPDATES`, `MAL_WATCHED_HIGHWATER`, `MAL_SETTINGS`, `MAL_IGNORED_ANIME_IDS` o `MAL_ID_MAP`.
+  - `malAuth`: Le credenziali OAuth MyAnimeList del profilo attivo (`profileId?`, `clientId`, `accessToken`, `refreshToken`, `expiresAt`, `tokenType`, `username?`, `userId?`, `picture?`, `updatedAt`) con scope isolato per `profile_id` e capability check sul server. **Mai** sincronizzare `MAL_LIST_CACHE`, `MAL_PENDING_UPDATES`, `MAL_WATCHED_HIGHWATER`, `MAL_IGNORED_ANIME_IDS` o `MAL_ID_MAP` (`malSettings` sincronizza esclusivamente sotto `sharedSettings.malSettings`).
 - **Riconciliazione Bidirezionale delle Code**:
   - Se un elemento cancellato viene ri-aggiunto prima del push (`recordSyncMutation`), il relativo tombstone in coda di cancellazione viene automaticamente rimosso;
   - Se un elemento modificato viene eliminato (`recordSyncDeletion` / `recordSyncDeletions`), la relativa mutazione pendente viene rimossa dalla coda di push;
@@ -490,13 +491,16 @@ Kuro Mobile integra il client nativo **KuroSync** per la sincronizzazione del ca
   - Al logout (`disconnect()`), viene invocato `client.logout()` per revocare la sessione su Cloudflare D1 e vengono eliminate integralmente tutte le credenziali e mutazioni dallo storage locale MMKV.
 - **Autorizzazione Android TV (`AuthorizeTvModal.tsx`)**:
   - Permette di scansionare con la fotocamera il QR visualizzato sullo schermo della TV oppure inserire il codice a 6 caratteri (es. `K7X9P2`) per autorizzare l'accesso della TV al profilo attivo con `SyncManager.approveTvPairing(code)`.
-- **Gestione Profili Multi-Utente & Switcher In-App (`SyncProfileModal.tsx`)**:
-  - Cambio rapido del profilo attivo con transizione atomica protetta: il pull delta dei nuovi dati avviene prima della mutazione dello storage locale MMKV per prevenire corruzioni in caso di errore di rete (HTTP 500/timeout).
-  - Accessibile sia dalla card Impostazioni sia dal pulsante rapido `PROFILO` nella Tab Bar principale.
+- **Gestione Profili Multi-Utente, Creazione In-App & Switcher (`SyncProfileModal.tsx`)**:
+  - Cambio rapido e creazione in-app (`+ NUOVO PROFILO` con input nome non controllato `defaultValue` e `ProfileColorPicker`) del profilo attivo con transizione atomica protetta: il pull delta dei nuovi dati avviene prima della mutazione dello storage locale MMKV per prevenire corruzioni in caso di errore di rete (HTTP 500/timeout).
+  - Accessibile sia dalla card Impostazioni sia dal pulsante rapido `PROFILO` nella Tab Bar principale; anche il flusso QR di `SyncConnectModal.tsx` supporta la creazione immediata del profilo prima di `completeQrConnection`.
+- **Gestione Accessi Web & Dispositivi (`app/settings/devices.tsx`, `SyncDevicesCard.tsx`)**:
+  - Persistenza di `SYNC_DEVICE_ID` su tutti i flussi di login (`connectWithPassword`, `loginDeviceWithProfile`, `completeQrConnection`) e self-healing via `currentDeviceId` da `/api/devices`.
+  - Gestione in-app delle sessioni Web console, Android TV e smartphone (`GET /api/devices`, `PUT /api/devices/:id`, `DELETE /api/devices/:id`, `DELETE /api/devices/:id?purge=true`, `DELETE /api/devices/revoked`, `POST /api/devices/revoke-web`), con protezione tramite `ConfirmModal`, avviso dedicato su revoca del dispositivo corrente ed auto-logout limitato esclusivamente ad errori HTTP `401/403`.
 - **Resilienza Connessione KuroSync, Retry con Feedback & Auto-Logout**:
   - All'avvio dell'applicazione (`app/_layout.tsx`) e durante le operazioni di caricamento lista o cambio profilo (`SyncProfileModal.tsx`), le comunicazioni con il backend `KuroTV_S` adottano retry progressivi (`performFullSyncWithRetries`, `listProfilesWithRetries`, `switchProfileWithRetries` in `src/services/sync/sync-manager.ts`).
   - L'app effettua fino a 2 retry (3 tentativi totali con backoff esponenziale), esponendo un feedback visivo di caricamento e progresso dei tentativi sia in un banner/HUD all'avvio sia all'interno del selettore profili (`"Connessione a KuroSync... (tentativo X di 2)"`).
-  - In caso di insuccesso persistente al termine dei tentativi, l'app esegue l'auto-logout (`await this.disconnect()`) per sanare stati inconsistenti o token revocati, e propone proattivamente il nuovo login all'utente (con `ConfirmModal` all'avvio e apertura automatica di `SyncConnectModal` per accesso via QR code o credenziali manuali).
+  - In caso di insuccesso persistente al termine dei tentativi dovuti ad errori di autenticazione (`401`/`403` via `isSyncAuthError`), l'app esegue l'auto-logout (`await this.disconnect()`) per sanare token revocati e propone il nuovo login all'utente (preservando invece credenziali e dati locali su errori offline/DNS/`5xx`).
 
 ### 4. Cursori di Replica Scoped per Profilo (`lastSyncTimestamp`) & Preservazione Watermark
 - **Disaccoppiamento del Cursore di Replica dal Clock Locale**:
@@ -543,10 +547,10 @@ Kuro Mobile integra le API ufficiali **MyAnimeList v2** tramite OAuth 2.0 PKCE (
    - Tutto il codice in `src/services/mal/` e `src/components/mal/` è TypeScript puro Hermes-compatible.
 2. **Invariante `detail.malId` (Mai `anilistId`)**:
    - Ogni mapping persistente (`mal.idMap`), risoluzione scheda e auto-sync da player (`pureMalIdRef`) deve leggere tassativamente `detail.malId`, senza mai usare `detail.anilistId` come fallback verso MAL.
-3. **Isolamento per Profilo KuroSync & Scope Sync Esclusivo Auth**:
+3. **Isolamento per Profilo KuroSync & Scope Sync (`malAuth` + `sharedSettings.malSettings`)**:
    - Tutte le chiavi MMKV `StorageKeys.MAL_*` (e `byMalId` in `id-map-store.ts`) sono isolate tramite `getActiveMalProfileScope()` / `getMalScopedKey()`: `'local'` quando KuroSync è disconnesso, `<profileId>` quando connesso.
-   - Su KuroSync (`KuroTV_S`, `0003_mal_auth.sql`) è sincronizzato **esclusivamente** `malAuth` + tombstones `'mal_auth'` (con capability gating `'malAuth' in remotePull.deltas` per server legacy e zero loop in `applyRemoteMalAuthRecordForScope`).
-   - È vietato sincronizzare su KuroSync liste (`MAL_LIST_CACHE`), preferenze (`MAL_SETTINGS`), highwater (`MAL_WATCHED_HIGHWATER`), mapping (`MAL_ID_MAP`), ignorati (`MAL_IGNORED_ANIME_IDS`) o code (`MAL_PENDING_UPDATES`).
+   - Su KuroSync (`KuroTV_S`, `0003_mal_auth.sql`) sono sincronizzati per profilo **esclusivamente** `malAuth` + tombstones `'mal_auth'` (con capability gating `'malAuth' in remotePull.deltas` per server legacy e zero loop in `applyRemoteMalAuthRecordForScope`) e le preferenze `malSettings` sotto `sharedSettings.malSettings` (tramite `saveMalSettings(partial, scopeId, isRemoteSync)` normalizzato da `normalizeMalSettings` e senza duplicazione in `StorageKeys.APP_SETTINGS`).
+   - È vietato sincronizzare su KuroSync liste (`MAL_LIST_CACHE`), highwater (`MAL_WATCHED_HIGHWATER`), mapping (`MAL_ID_MAP`), ignorati (`MAL_IGNORED_ANIME_IDS`) o code (`MAL_PENDING_UPDATES`).
    - `disconnect()` ripulisce i soli dati synced del profilo remoto preservando lo scope `'local'`.
 4. **Policy Errori & Non-Regressione**:
    - Errori offline/rete/DNS/`5xx` non invalidano la sessione MAL. Su `invalid_grant` nel refresh token, la sessione locale è revocata **senza** emettere un tombstone `'mal_auth'` distruttivo verso altri device; il tombstone `'mal_auth'` è emesso solo al logout esplicito dell'utente (`MalAuthService.logout()`).

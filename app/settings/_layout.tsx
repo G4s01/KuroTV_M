@@ -16,6 +16,7 @@ export default function SettingsLayout() {
       <Stack.Screen name="appearance" options={{ headerShown: false }} />
       <Stack.Screen name="playback" options={{ headerShown: false }} />
       <Stack.Screen name="sync" options={{ headerShown: false }} />
+      <Stack.Screen name="devices" options={{ headerShown: false }} />
       <Stack.Screen name="downloads" options={{ headerShown: false }} />
       <Stack.Screen name="source" options={{ headerShown: false }} />
       <Stack.Screen name="history" options={{ headerShown: false }} />

@@ -15,6 +15,7 @@ import { settingsStyles as styles } from './settings.styles';
 import { SyncManager, type ProfileItem } from '@/services/sync';
 import { AppStorage, StorageKeys } from '@/services/storage/app-storage';
 import { QrScannerModal } from './QrScannerModal';
+import { ProfileColorPicker, PROFILE_AVATAR_COLORS } from './ProfileColorPicker';
 import { getContrastTextColor } from '@/theme';
 
 interface SyncConnectModalProps {
@@ -46,14 +47,20 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
     currentProfileId?: string;
   } | null>(null);
 
-  // Manual state
+  // Manual state (IME-safe uncontrolled TextInputs)
   const [serverUrl, setServerUrl] = useState(() => AppStorage.getString(StorageKeys.SYNC_SERVER_URL) || '');
-  const [password, setPassword] = useState('');
+  const serverUrlRef = useRef(AppStorage.getString(StorageKeys.SYNC_SERVER_URL) || '');
+  const passwordRef = useRef('');
+  const [manualInputKey, setManualInputKey] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
 
   // Netflix-style Profile Selection State
   const [availableProfiles, setAvailableProfiles] = useState<ProfileItem[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [isCreatingProfile, setIsCreatingProfile] = useState(false);
+  const [newProfileColor, setNewProfileColor] = useState<string>(PROFILE_AVATAR_COLORS[0]);
+  const [createProfileInputKey, setCreateProfileInputKey] = useState(0);
+  const newProfileNameRef = useRef('');
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -67,6 +74,12 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
       setConnectionSource(initialTab);
       setAvailableProfiles([]);
       setSelectedProfileId(null);
+      setIsCreatingProfile(false);
+      newProfileNameRef.current = '';
+      setNewProfileColor(PROFILE_AVATAR_COLORS[0]);
+      setCreateProfileInputKey((k) => k + 1);
+      passwordRef.current = '';
+      setShowPassword(false);
       setErrorMsg(null);
       qrSessionData.current = null;
       setIsScannerOpen(initialTab === 'qr');
@@ -76,7 +89,11 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
         '';
       if (saved) {
         setServerUrl(saved);
+        serverUrlRef.current = saved;
+      } else {
+        serverUrlRef.current = serverUrl;
       }
+      setManualInputKey((k) => k + 1);
     } else {
       setIsScannerOpen(false);
       setIsLoading(false);
@@ -149,8 +166,8 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
    * Manual Password Flow - Step 1: Validate credentials & list profiles
    */
   const handleFetchProfiles = async () => {
-    const url = serverUrl.trim();
-    const pass = password.trim();
+    const url = serverUrlRef.current.trim();
+    const pass = passwordRef.current.trim();
 
     if (!url) {
       setErrorMsg("INSERISCI L'URL DELLA TUA ISTANZA KUROTV_S");
@@ -203,8 +220,8 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
         });
       } else if (connectionSource === 'manual') {
         res = await SyncManager.loginDeviceWithProfile({
-          serverUrl: serverUrl.trim(),
-          password: password.trim(),
+          serverUrl: serverUrlRef.current.trim(),
+          password: passwordRef.current.trim(),
           profileId: profile.id,
           profileName: profile.name,
         });
@@ -230,6 +247,49 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
     } finally {
       setIsLoading(false);
       setSelectedProfileId(null);
+    }
+  };
+
+  /**
+   * QR Flow: Create a brand new profile in-app while qrSessionData holds a valid deviceToken,
+   * then immediately bind this device to the newly created profile.
+   */
+  const handleCreateAndSelectQrProfile = async () => {
+    if (isLoading || !qrSessionData.current) return;
+    const trimmedName = newProfileNameRef.current.trim();
+    if (!trimmedName) {
+      setErrorMsg('INSERISCI UN NOME PER IL PROFILO');
+      return;
+    }
+
+    setIsLoading(true);
+    setErrorMsg(null);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+
+    try {
+      const createRes = await SyncManager.createProfile(
+        { name: trimmedName, avatarColor: newProfileColor },
+        {
+          serverUrl: qrSessionData.current.serverUrl,
+          deviceToken: qrSessionData.current.deviceToken,
+        }
+      );
+
+      if (!createRes.ok || !createRes.profile) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        setErrorMsg(createRes.error || 'IMPOSSIBILE CREARE IL PROFILO');
+        setIsLoading(false);
+        return;
+      }
+
+      const created = createRes.profile;
+      setAvailableProfiles((prev) => [...prev, created]);
+      setIsCreatingProfile(false);
+      await handleSelectProfile(created);
+    } catch (err: any) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      setErrorMsg(err?.message || 'ERRORE DURANTE LA CREAZIONE DEL PROFILO');
+      setIsLoading(false);
     }
   };
 
@@ -262,7 +322,11 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
                     style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginLeft: -8 }}
                     onPress={() => {
                       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                      setStep('credentials');
+                      if (isCreatingProfile) {
+                        setIsCreatingProfile(false);
+                      } else {
+                        setStep('credentials');
+                      }
                       setErrorMsg(null);
                     }}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -412,6 +476,7 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
                     URL ISTANZA KUROTV_S
                   </Text>
                   <TextInput
+                    key={`sync-url-${manualInputKey}`}
                     style={[
                       styles.syncInput,
                       {
@@ -420,12 +485,19 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
                         color: theme.colors.text,
                       },
                     ]}
-                    value={serverUrl}
-                    onChangeText={setServerUrl}
+                    defaultValue={serverUrl}
+                    onChangeText={(text) => {
+                      serverUrlRef.current = text;
+                    }}
                     placeholder="https://tuo-kurotv-s.tuonome.workers.dev"
                     placeholderTextColor={theme.colors.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
+                    spellCheck={false}
+                    autoComplete="off"
+                    textContentType="none"
+                    importantForAutofill="no"
+                    disableFullscreenUI={true}
                     editable={!isLoading}
                   />
                 </View>
@@ -436,31 +508,43 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
                   </Text>
                   <View style={{ position: 'relative', justifyContent: 'center' }}>
                     <TextInput
+                      key={`sync-pw-${manualInputKey}-${showPassword ? '1' : '0'}`}
                       style={[
                         styles.syncInput,
                         {
                           backgroundColor: theme.colors.card,
                           borderColor: errorMsg ? theme.colors.error || '#EF4444' : theme.colors.border,
                           color: theme.colors.text,
-                          paddingRight: 44,
+                          paddingRight: 48,
                         },
                       ]}
-                      value={password}
+                      defaultValue={passwordRef.current}
                       onChangeText={(p) => {
-                        setPassword(p);
-                        setErrorMsg(null);
+                        passwordRef.current = p;
+                        if (errorMsg) setErrorMsg(null);
                       }}
                       placeholder="Master Password"
                       placeholderTextColor={theme.colors.textMuted}
                       secureTextEntry={!showPassword}
                       autoCapitalize="none"
                       autoCorrect={false}
+                      spellCheck={false}
+                      autoComplete="off"
+                      textContentType="none"
+                      importantForAutofill="no"
+                      disableFullscreenUI={true}
                       editable={!isLoading}
                     />
                     <Pressable
-                      style={{ position: 'absolute', right: 10, padding: 8 }}
-                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                      onPress={() => setShowPassword(!showPassword)}
+                      style={{
+                        position: 'absolute',
+                        right: 4,
+                        width: 44,
+                        height: 44,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                      onPress={() => setShowPassword((prev) => !prev)}
                       accessibilityRole="button"
                       accessibilityLabel={showPassword ? 'NASCONDI PASSWORD' : 'MOSTRA PASSWORD'}
                     >
@@ -505,89 +589,224 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
 
             {/* Profile Selection Step (Unified Netflix-style picker for both QR and Manual) */}
             {step === 'select_profile' ? (
-              <View style={{ gap: 14 }}>
-                <View style={styles.netflixProfileHeader}>
-                  <Text style={[styles.netflixProfileHeaderSubtitle, { color: theme.colors.textMuted }]}>
-                    SELEZIONA IL TUO PROFILO PER FINALIZZARE L'ACCESSO
-                  </Text>
+              isCreatingProfile && connectionSource === 'qr' && qrSessionData.current ? (
+                <View style={styles.profileCreateForm}>
+                  <View style={styles.syncFieldGroup}>
+                    <Text style={[styles.syncFieldLabel, { color: theme.colors.textMuted }]}>
+                      NOME NUOVO PROFILO
+                    </Text>
+                    <TextInput
+                      key={`qr-new-profile-${createProfileInputKey}`}
+                      style={[
+                        styles.syncInput,
+                        {
+                          backgroundColor: theme.colors.card,
+                          borderColor: errorMsg ? theme.colors.error || '#EF4444' : theme.colors.border,
+                          color: theme.colors.text,
+                        },
+                      ]}
+                      defaultValue=""
+                      onChangeText={(text) => {
+                        newProfileNameRef.current = text;
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder="Es. Marco, Salotto, Ospiti"
+                      placeholderTextColor={theme.colors.textMuted}
+                      maxLength={40}
+                      autoCapitalize="words"
+                      autoCorrect={false}
+                      spellCheck={false}
+                      autoComplete="off"
+                      textContentType="none"
+                      importantForAutofill="no"
+                      disableFullscreenUI={true}
+                      editable={!isLoading}
+                      returnKeyType="done"
+                      onSubmitEditing={handleCreateAndSelectQrProfile}
+                      accessibilityLabel="NOME NUOVO PROFILO"
+                    />
+                  </View>
+
+                  <View style={styles.syncFieldGroup}>
+                    <Text style={[styles.syncFieldLabel, { color: theme.colors.textMuted }]}>
+                      COLORE AVATAR
+                    </Text>
+                    <ProfileColorPicker
+                      selectedColor={newProfileColor}
+                      onSelectColor={setNewProfileColor}
+                      disabled={isLoading}
+                      borderColor={theme.colors.text}
+                    />
+                  </View>
+
+                  <View style={styles.profileCreateActions}>
+                    <Pressable
+                      style={[
+                        styles.syncBtn,
+                        {
+                          flex: 1,
+                          backgroundColor: theme.colors.card,
+                          borderColor: theme.colors.border,
+                        },
+                      ]}
+                      onPress={() => {
+                        if (isLoading) return;
+                        setIsCreatingProfile(false);
+                        setErrorMsg(null);
+                      }}
+                      disabled={isLoading}
+                      accessibilityRole="button"
+                      accessibilityLabel="ANNULLA CREAZIONE PROFILO"
+                    >
+                      <Text style={[styles.syncBtnText, { color: theme.colors.text }]}>
+                        INDIETRO
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      style={[
+                        styles.syncBtn,
+                        {
+                          flex: 1.4,
+                          backgroundColor: theme.colors.primary,
+                          borderColor: theme.colors.primary,
+                          opacity: isLoading ? 0.7 : 1,
+                        },
+                      ]}
+                      onPress={handleCreateAndSelectQrProfile}
+                      disabled={isLoading}
+                      accessibilityRole="button"
+                      accessibilityLabel="CREA E COLLEGA"
+                    >
+                      {isLoading ? (
+                        <ActivityIndicator size="small" color={primaryContrast} />
+                      ) : (
+                        <>
+                          <Ionicons name="checkmark-circle-outline" size={16} color={primaryContrast} />
+                          <Text style={[styles.syncBtnText, { color: primaryContrast }]}>
+                            CREA E COLLEGA
+                          </Text>
+                        </>
+                      )}
+                    </Pressable>
+                  </View>
                 </View>
+              ) : (
+                <View style={{ gap: 14 }}>
+                  <View style={styles.netflixProfileHeader}>
+                    <Text style={[styles.netflixProfileHeaderSubtitle, { color: theme.colors.textMuted }]}>
+                      SELEZIONA IL TUO PROFILO PER FINALIZZARE L'ACCESSO
+                    </Text>
+                  </View>
 
-                <ScrollView
-                  style={{ maxHeight: 260 }}
-                  contentContainerStyle={styles.netflixProfileGrid}
-                  showsVerticalScrollIndicator={false}
-                >
-                  {availableProfiles.map((p) => {
-                    const isSelected = selectedProfileId === p.id;
-                    const avatarBg = p.avatarColor || p.avatar_color || '#E50914';
-                    const isSingle = availableProfiles.length === 1;
+                  <ScrollView
+                    style={{ maxHeight: 240 }}
+                    contentContainerStyle={styles.netflixProfileGrid}
+                    showsVerticalScrollIndicator={false}
+                  >
+                    {availableProfiles.map((p) => {
+                      const isSelected = selectedProfileId === p.id;
+                      const avatarBg = p.avatarColor || p.avatar_color || '#E50914';
+                      const isSingle = availableProfiles.length === 1;
 
-                    return (
-                      <Pressable
-                        key={p.id}
-                        style={[
-                          styles.netflixProfileCard,
-                          isSingle ? { minWidth: 120 } : null,
-                        ]}
-                        onPress={() => {
-                          if (isLoading) return;
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                          handleSelectProfile(p);
-                        }}
-                        disabled={isLoading}
-                        accessibilityRole="button"
-                        accessibilityLabel={`SELEZIONA PROFILO ${p.name}`}
-                      >
-                        <View
+                      return (
+                        <Pressable
+                          key={p.id}
                           style={[
-                            isSingle ? styles.netflixAvatarBoxLarge : styles.netflixAvatarBox,
-                            {
-                              backgroundColor: avatarBg,
-                              borderColor: isSelected ? theme.colors.primary : 'rgba(255, 255, 255, 0.2)',
-                            },
+                            styles.netflixProfileCard,
+                            isSingle ? { minWidth: 120 } : null,
                           ]}
+                          onPress={() => {
+                            if (isLoading) return;
+                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                            handleSelectProfile(p);
+                          }}
+                          disabled={isLoading}
+                          accessibilityRole="button"
+                          accessibilityLabel={`SELEZIONA PROFILO ${p.name}`}
                         >
-                          {isLoading && isSelected ? (
-                            <ActivityIndicator size="small" color="#FFFFFF" />
-                          ) : (
-                            <Ionicons name="person" size={isSingle ? 48 : 36} color="#FFFFFF" />
-                          )}
-                        </View>
-                        <Text
-                          style={[
-                            styles.netflixProfileName,
-                            { color: isSelected ? theme.colors.primary : theme.colors.text },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {p.name}
-                        </Text>
-                        {isSingle ? (
                           <View
-                            style={{
-                              backgroundColor: `${theme.colors.primary}20`,
-                              paddingHorizontal: 8,
-                              paddingVertical: 2,
-                              borderRadius: 4,
-                            }}
+                            style={[
+                              isSingle ? styles.netflixAvatarBoxLarge : styles.netflixAvatarBox,
+                              {
+                                backgroundColor: avatarBg,
+                                borderColor: isSelected ? theme.colors.primary : 'rgba(255, 255, 255, 0.2)',
+                              },
+                            ]}
                           >
-                            <Text
+                            {isLoading && isSelected ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <Ionicons name="person" size={isSingle ? 48 : 36} color="#FFFFFF" />
+                            )}
+                          </View>
+                          <Text
+                            style={[
+                              styles.netflixProfileName,
+                              { color: isSelected ? theme.colors.primary : theme.colors.text },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {p.name}
+                          </Text>
+                          {isSingle ? (
+                            <View
                               style={{
-                                color: theme.colors.primary,
-                                fontFamily: 'monospace',
-                                fontSize: 9,
-                                fontWeight: '800',
+                                backgroundColor: `${theme.colors.primary}20`,
+                                paddingHorizontal: 8,
+                                paddingVertical: 2,
+                                borderRadius: 4,
                               }}
                             >
-                              PROFILO UNICO
-                            </Text>
-                          </View>
-                        ) : null}
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              </View>
+                              <Text
+                                style={{
+                                  color: theme.colors.primary,
+                                  fontFamily: 'monospace',
+                                  fontSize: 9,
+                                  fontWeight: '800',
+                                }}
+                              >
+                                PROFILO UNICO
+                              </Text>
+                            </View>
+                          ) : null}
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+
+                  {connectionSource === 'qr' && qrSessionData.current ? (
+                    <Pressable
+                      style={[
+                        styles.profileCreateBtn,
+                        {
+                          backgroundColor: `${theme.colors.primary}18`,
+                          borderColor: `${theme.colors.primary}66`,
+                        },
+                      ]}
+                      onPress={() => {
+                        if (isLoading) return;
+                        Haptics.selectionAsync().catch(() => {});
+                        newProfileNameRef.current = '';
+                        setNewProfileColor(
+                          PROFILE_AVATAR_COLORS[availableProfiles.length % PROFILE_AVATAR_COLORS.length]
+                        );
+                        setCreateProfileInputKey((k) => k + 1);
+                        setErrorMsg(null);
+                        setIsCreatingProfile(true);
+                      }}
+                      disabled={isLoading}
+                      accessibilityRole="button"
+                      accessibilityLabel="NUOVO PROFILO"
+                    >
+                      <Ionicons name="add-circle-outline" size={17} color={theme.colors.primary} />
+                      <Text style={[styles.profileCreateBtnText, { color: theme.colors.primary }]}>
+                        + NUOVO PROFILO
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              )
             ) : null}
 
             {/* Error Notice */}

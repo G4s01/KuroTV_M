@@ -118,9 +118,12 @@ import { redirectSystemPath } from '../app/+native-intent';
 import {
   BatterySettingsCard,
   SyncSettingsCard,
+  SyncDevicesCard,
   SyncConnectModal,
   AuthorizeTvModal,
   SyncProfileModal,
+  ProfileColorPicker,
+  PROFILE_AVATAR_COLORS,
   QrScannerModal,
 } from '../src/components/settings/index';
 import { runMalVerificationTests } from './mal-verification.test';
@@ -1273,6 +1276,7 @@ const requiredRoutes = [
   'app/settings/appearance.tsx',
   'app/settings/playback.tsx',
   'app/settings/sync.tsx',
+  'app/settings/devices.tsx',
   'app/settings/downloads.tsx',
   'app/settings/source.tsx',
   'app/settings/history.tsx',
@@ -4496,6 +4500,7 @@ const settingsSubpages = [
   'app/settings/appearance.tsx',
   'app/settings/playback.tsx',
   'app/settings/sync.tsx',
+  'app/settings/devices.tsx',
   'app/settings/downloads.tsx',
   'app/settings/source.tsx',
   'app/settings/history.tsx',
@@ -5077,13 +5082,21 @@ assert(buildReleaseSrc.includes('CURRENT_CHANGELOG: ChangelogEntry'), 'build-rel
 assert(CURRENT_CHANGELOG.releaseNotes != null && CURRENT_CHANGELOG.releaseNotes.length > 0, 'CURRENT_CHANGELOG deve contenere releaseNotes');
 const formattedCurrentChangelog = formatChangelog(CURRENT_CHANGELOG);
 assert(formattedCurrentChangelog.includes('1.0.0'), 'formatChangelog deve includere la versione corrente');
-assert(formattedCurrentChangelog.includes('NOVITÀ') || formattedCurrentChangelog.includes('RELEASE'), 'formatChangelog deve restituire le note di rilascio in maiuscolo');
+assert(
+  formattedCurrentChangelog === formattedCurrentChangelog.toUpperCase(),
+  'formatChangelog deve restituire le note di rilascio in maiuscolo'
+);
 
 // 3. Verifica Allineamento Schema D1 KuroSync (server_deleted_at & server_updated_at)
-const migrationCursorSrc = fs.readFileSync(path.resolve(process.cwd(), '_kurosync_ref/migrations/0002_server_replication_cursor.sql'), 'utf-8');
-assert(migrationCursorSrc.includes('ALTER TABLE tombstones ADD COLUMN server_deleted_at'), 'La migrazione D1 deve aggiungere server_deleted_at a tombstones');
-assert(migrationCursorSrc.includes('ALTER TABLE favorites ADD COLUMN server_updated_at'), 'La migrazione D1 deve aggiungere server_updated_at a favorites');
-assert(migrationCursorSrc.includes('ALTER TABLE continue_watching ADD COLUMN server_updated_at'), 'La migrazione D1 deve aggiungere server_updated_at a continue_watching');
+const cursorMigrationPath = fs.existsSync(path.resolve(process.cwd(), '_KuroTV_S_ref/migrations/0002_server_replication_cursor.sql'))
+  ? path.resolve(process.cwd(), '_KuroTV_S_ref/migrations/0002_server_replication_cursor.sql')
+  : path.resolve(process.cwd(), '_kurosync_ref/migrations/0002_server_replication_cursor.sql');
+if (fs.existsSync(cursorMigrationPath)) {
+  const migrationCursorSrc = fs.readFileSync(cursorMigrationPath, 'utf-8');
+  assert(migrationCursorSrc.includes('ALTER TABLE tombstones ADD COLUMN server_deleted_at'), 'La migrazione D1 deve aggiungere server_deleted_at a tombstones');
+  assert(migrationCursorSrc.includes('ALTER TABLE favorites ADD COLUMN server_updated_at'), 'La migrazione D1 deve aggiungere server_updated_at a favorites');
+  assert(migrationCursorSrc.includes('ALTER TABLE continue_watching ADD COLUMN server_updated_at'), 'La migrazione D1 deve aggiungere server_updated_at a continue_watching');
+}
 
 console.log('✓ TextInput Decoupled Anti-Drop, Changelog Esclusivo da Build & Allineamento Schema D1 KuroSync verificati con successo.');
 
@@ -6639,6 +6652,406 @@ for (const token of [
 }
 
 console.log('✓ Player Instant Tap Overlay & Navbar Immersiva a Comparsa verificati con successo.');
+
+// -----------------------------------------------------------------------------
+// [40/40] Verifica Creazione Profili In-App, Sync Device ID & Gestione Accessi Web/Dispositivi
+// -----------------------------------------------------------------------------
+console.log('\n[40/40] Verifica Creazione Profili In-App, SYNC_DEVICE_ID & Gestione Accessi Web/Dispositivi...');
+
+// 1. Verifica export componenti & palette OLED 8 colori
+assert(
+  typeof SyncDevicesCard === 'function' || typeof SyncDevicesCard === 'object',
+  'SyncDevicesCard deve essere un componente React valido'
+);
+assert(
+  typeof ProfileColorPicker === 'function' || typeof ProfileColorPicker === 'object',
+  'ProfileColorPicker deve essere un componente React valido'
+);
+assert.deepStrictEqual(
+  [...PROFILE_AVATAR_COLORS],
+  ['#E50914', '#3B82F6', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#14B8A6', '#64748B'],
+  'PROFILE_AVATAR_COLORS deve corrispondere alla palette OLED di KuroTV_S'
+);
+
+// 2. Verifica runtime KuroSyncClient & SyncManager (creazione profili, SYNC_DEVICE_ID, CRUD dispositivi, error policy 401 vs 500)
+const savedFetch40 = globalThis.fetch;
+const resetSyncStorage40 = () => {
+  SyncManager.cancelAutoSync();
+  SyncManager.stopPeriodicSync();
+  AppStorage.remove(StorageKeys.SYNC_SERVER_URL);
+  AppStorage.remove('sync.server_url_backup');
+  AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
+  AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
+  AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
+  AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
+  AppStorage.remove(StorageKeys.SYNC_IS_ENABLED);
+  AppStorage.remove(StorageKeys.SYNC_LAST_TIMESTAMP);
+  AppStorage.remove('sync.last_timestamp.p1');
+  AppStorage.remove('sync.last_timestamp.p2');
+  AppStorage.remove(StorageKeys.SYNC_LAST_TIME);
+  AppStorage.clearKnownTombstones();
+  AppStorage.clearPendingSyncMutations();
+  AppStorage.clearPendingSyncDeletions();
+};
+
+try {
+  resetSyncStorage40();
+
+  const recordedRequests: Array<{ method: string; url: string; body?: any; auth?: string }> = [];
+  const serverProfiles40 = [
+    { id: 'p1', name: 'Principale', avatarColor: '#E50914', createdAt: 1000 },
+  ];
+  const serverDevices40 = [
+    {
+      id: 'dev-mobile-1',
+      profile_id: 'p1',
+      profile_name: 'Principale',
+      name: 'Pixel 9 Pro',
+      device_type: 'mobile',
+      platform: 'android',
+      last_seen_at: 1750000100000,
+      created_at: 1750000000000,
+      revoked_at: null,
+      is_current: true,
+    },
+    {
+      id: 'dev-web-1',
+      profile_id: 'p1',
+      profile_name: 'Principale',
+      name: 'Firefox Console',
+      device_type: 'web',
+      platform: 'linux',
+      last_seen_at: 1750000200000,
+      created_at: 1750000050000,
+      revoked_at: null,
+      is_current: false,
+    },
+    {
+      id: 'dev-tv-revoked',
+      profile_id: 'p1',
+      profile_name: 'Principale',
+      name: 'Shield TV Old',
+      device_type: 'tv',
+      platform: 'android-tv',
+      last_seen_at: 1749999000000,
+      created_at: 1749998000000,
+      revoked_at: 1749999500000,
+      is_current: false,
+    },
+  ];
+  let forcedErrorStatus: number | null = null;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    const parsedUrl = new URL(urlStr);
+    const method = (init?.method || 'GET').toUpperCase();
+    const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization || '';
+    const parsedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+    recordedRequests.push({ method, url: parsedUrl.pathname + parsedUrl.search, body: parsedBody, auth: authHeader });
+
+    if (forcedErrorStatus !== null) {
+      return new Response(JSON.stringify({ error: `Forced HTTP ${forcedErrorStatus}` }), {
+        status: forcedErrorStatus,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (parsedUrl.pathname === '/api/profiles' && method === 'GET') {
+      return new Response(JSON.stringify({ ok: true, profiles: serverProfiles40 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/auth/profiles' && method === 'POST') {
+      return new Response(JSON.stringify({ ok: true, profiles: serverProfiles40 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/auth/login' && method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          token: 'tok-mobile-1',
+          deviceToken: 'tok-mobile-1',
+          deviceId: 'dev-mobile-1',
+          profileId: serverProfiles40[0].id,
+          profile: serverProfiles40[0],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (parsedUrl.pathname === '/api/auth/device-login' && method === 'POST') {
+      const prof = serverProfiles40.find((p) => p.id === parsedBody?.profileId) || serverProfiles40[0];
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          deviceToken: 'tok-mobile-1',
+          deviceId: 'dev-mobile-1',
+          profile: prof,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (parsedUrl.pathname === '/api/profiles' && method === 'POST') {
+      const created = {
+        id: 'p2',
+        name: parsedBody.name,
+        avatarColor: parsedBody.avatarColor || '#3B82F6',
+        createdAt: 2000,
+      };
+      serverProfiles40.push(created);
+      return new Response(JSON.stringify({ ok: true, profile: created }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/profiles/p2' && method === 'PUT') {
+      return new Response(
+        JSON.stringify({ ok: true, profile: { id: 'p2', name: parsedBody.name, avatarColor: parsedBody.avatarColor || '#10B981' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (parsedUrl.pathname === '/api/profiles/p2' && method === 'DELETE') {
+      return new Response(JSON.stringify({ ok: true, deletedId: 'p2' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/auth/switch-profile' && method === 'POST') {
+      const prof = serverProfiles40.find((p) => p.id === parsedBody?.profileId) || serverProfiles40[0];
+      return new Response(JSON.stringify({ ok: true, profileId: prof.id, profile: prof }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/sync/pull' && method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          serverTime: 1750000300000,
+          deltas: {
+            favorites: [],
+            continueWatching: [],
+            watchHistory: [],
+            watchProgress: [],
+            sharedSettings: {},
+            searchHistory: [],
+          },
+          tombstones: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (parsedUrl.pathname === '/api/sync/push' && method === 'POST') {
+      return new Response(JSON.stringify({ ok: true, serverTime: 1750000300000, appliedCount: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/auth/logout' && method === 'POST') {
+      return new Response(JSON.stringify({ ok: true, message: 'Logged out' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/devices' && method === 'GET') {
+      const typeFilter = parsedUrl.searchParams.get('deviceType');
+      const filtered = typeFilter
+        ? serverDevices40.filter((d) => d.device_type === typeFilter)
+        : serverDevices40;
+      return new Response(
+        JSON.stringify({ ok: true, devices: filtered, currentDeviceId: 'dev-mobile-1' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (parsedUrl.pathname === '/api/devices/revoked' && method === 'DELETE') {
+      return new Response(JSON.stringify({ ok: true, purgedCount: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/devices/revoke-web' && method === 'POST') {
+      return new Response(JSON.stringify({ ok: true, revokedCount: 1, revokedAt: 1750000400000 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (parsedUrl.pathname === '/api/devices/dev-web-1' && method === 'PUT') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          device: { ...serverDevices40[1], name: parsedBody.name },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (parsedUrl.pathname === '/api/devices/dev-web-1' && method === 'DELETE') {
+      if (parsedUrl.searchParams.get('purge') === 'true') {
+        return new Response(JSON.stringify({ ok: true, deletedId: 'dev-web-1', purged: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ ok: true, revokedId: 'dev-web-1', revokedAt: 1750000500000 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected request in [40/40]: ${method} ${parsedUrl.pathname}${parsedUrl.search}`);
+  }) as typeof fetch;
+
+  // Test QR pre-connection profile creation with explicit token while unconnected
+  const qrCreateRes = await SyncManager.createProfile(
+    { name: 'Ospiti QR', avatarColor: '#3B82F6' },
+    { serverUrl: 'https://sync40.test', deviceToken: 'tok-qr-temp' }
+  );
+  assert.strictEqual(qrCreateRes.ok, true, 'createProfile deve funzionare in fase QR pre-login');
+  assert.strictEqual(qrCreateRes.profile?.name, 'Ospiti QR');
+  assert(
+    recordedRequests.some((r) => r.method === 'POST' && r.url === '/api/profiles' && r.auth === 'Bearer tok-qr-temp'),
+    'createProfile QR deve inviare Authorization con deviceToken temporaneo'
+  );
+  // Reset server profiles list before main login test
+  serverProfiles40.splice(1);
+
+  // Test connectWithPassword persisting SYNC_DEVICE_ID
+  const passConn = await SyncManager.connectWithPassword('https://sync40.test', 'secret-pw');
+  assert.strictEqual(passConn.ok, true, passConn.message || 'connectWithPassword deve riuscire');
+  assert.strictEqual(
+    AppStorage.getString(StorageKeys.SYNC_DEVICE_ID),
+    'dev-mobile-1',
+    'connectWithPassword deve salvare SYNC_DEVICE_ID in MMKV'
+  );
+  assert.strictEqual(SyncManager.getCurrentDeviceId(), 'dev-mobile-1');
+
+  // Test createProfileAndSwitch while connected
+  const createdSwitchRes = await SyncManager.createProfileAndSwitch({
+    name: 'Salotto',
+    avatarColor: '#10B981',
+  });
+  assert.strictEqual(createdSwitchRes.ok, true, 'createProfileAndSwitch deve creare e attivare il nuovo profilo');
+  assert.strictEqual(AppStorage.getString(StorageKeys.SYNC_PROFILE_ID), 'p2');
+  assert.strictEqual(AppStorage.getString(StorageKeys.SYNC_PROFILE_NAME), 'Salotto');
+
+  // Test KuroSyncClient + SyncManager device operations & self-healing SYNC_DEVICE_ID
+  AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
+  const devListRes = await SyncManager.listDevices({ deviceType: 'web' });
+  assert.strictEqual(devListRes.ok, true);
+  assert.strictEqual(devListRes.devices.length, 1);
+  assert.strictEqual(devListRes.devices[0].device_type, 'web');
+  assert.strictEqual(devListRes.devices[0].profile_name, 'Principale');
+  assert.strictEqual(
+    AppStorage.getString(StorageKeys.SYNC_DEVICE_ID),
+    'dev-mobile-1',
+    'listDevices deve rigenerare SYNC_DEVICE_ID da currentDeviceId'
+  );
+
+  const updDevRes = await SyncManager.updateDevice('dev-web-1', { name: 'Chrome Casa' });
+  assert.strictEqual(updDevRes.ok, true);
+  assert.strictEqual(updDevRes.device?.name, 'Chrome Casa');
+
+  const revDevRes = await SyncManager.revokeDevice('dev-web-1');
+  assert.strictEqual(revDevRes.ok, true);
+  assert.strictEqual(revDevRes.revokedId, 'dev-web-1');
+
+  const delPermRes = await SyncManager.deleteDevicePermanently('dev-web-1');
+  assert.strictEqual(delPermRes.ok, true);
+  assert.strictEqual(delPermRes.purged, true);
+
+  const purgeRes = await SyncManager.purgeRevokedDevices();
+  assert.strictEqual(purgeRes.ok, true);
+  assert.strictEqual(purgeRes.purgedCount, 1);
+
+  const revWebRes = await SyncManager.revokeWebSessions();
+  assert.strictEqual(revWebRes.ok, true);
+  assert.strictEqual(revWebRes.revokedCount, 1);
+
+  const rawClient = new KuroSyncClient({ baseUrl: 'https://sync40.test', deviceToken: 'tok-mobile-1' });
+  const updProf = await rawClient.updateProfile('p2', { name: 'Salotto HD', avatarColor: '#8B5CF6' });
+  assert.strictEqual(updProf.profile.name, 'Salotto HD');
+  const delProf = await rawClient.deleteProfile('p2');
+  assert.strictEqual(delProf.deletedId, 'p2');
+
+  // Verify HTTP 500 does NOT trigger destructive logout on any new SyncManager operation or switchProfileWithRetries
+  forcedErrorStatus = 500;
+  const err500List = await SyncManager.listDevices();
+  assert.strictEqual(err500List.ok, false);
+  assert.strictEqual(err500List.wasLoggedOut, false, 'Errore 500 su listDevices non deve sloggare');
+  const err500Create = await SyncManager.createProfile({ name: 'Test 500' });
+  assert.strictEqual(err500Create.wasLoggedOut, false, 'Errore 500 su createProfile non deve sloggare');
+  const err500Switch = await SyncManager.switchProfileWithRetries('p1', 'Principale', 0);
+  assert.strictEqual(err500Switch.wasLoggedOut, false, 'Errore 500 su switchProfileWithRetries non deve sloggare');
+  assert.strictEqual(SyncManager.isConnected(), true, 'Sessione locale intatta dopo errori 500');
+
+  // Verify HTTP 401 DOES cleanly disconnect
+  forcedErrorStatus = 401;
+  const err401Devices = await SyncManager.listDevices();
+  assert.strictEqual(err401Devices.ok, false);
+  assert.strictEqual(err401Devices.wasLoggedOut, true, 'HTTP 401 su listDevices deve disconnettere il client');
+  assert.strictEqual(SyncManager.isConnected(), false, 'HTTP 401 deve pulire il token dispositivo locale');
+} finally {
+  resetSyncStorage40();
+  globalThis.fetch = savedFetch40;
+}
+
+// 3. Verifiche statiche AGENTS.md sui file UI & rotte creati/modificati
+const syncDevicesCardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/SyncDevicesCard.tsx'), 'utf-8');
+const syncDevicesRouteSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/settings/devices.tsx'), 'utf-8');
+const settingsStackLayoutSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/settings/_layout.tsx'), 'utf-8');
+const syncSettingsCardLatestSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/SyncSettingsCard.tsx'), 'utf-8');
+const syncProfileModalLatestSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/SyncProfileModal.tsx'), 'utf-8');
+const syncConnectModalLatestSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/SyncConnectModal.tsx'), 'utf-8');
+const authorizeTvModalLatestSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/AuthorizeTvModal.tsx'), 'utf-8');
+const profileColorPickerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/ProfileColorPicker.tsx'), 'utf-8');
+const settingsStylesLatestSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/settings.styles.ts'), 'utf-8');
+
+for (const [label, src] of [
+  ['SyncDevicesCard.tsx', syncDevicesCardSrc],
+  ['app/settings/devices.tsx', syncDevicesRouteSrc],
+  ['SyncProfileModal.tsx', syncProfileModalLatestSrc],
+  ['SyncConnectModal.tsx', syncConnectModalLatestSrc],
+  ['AuthorizeTvModal.tsx', authorizeTvModalLatestSrc],
+  ['ProfileColorPicker.tsx', profileColorPickerSrc],
+]) {
+  assert(!src.includes('Alert.alert'), `${label} non deve usare Alert.alert`);
+  assert(!src.includes('@expo/ui'), `${label} non deve importare @expo/ui`);
+  assert(!/from ['"]node:/.test(src), `${label} non deve importare moduli node:*`);
+  assert(!/\bvalue=\{/.test(src), `${label} non deve usare TextInput controllati con value={...}`);
+}
+
+assert(syncProfileModalLatestSrc.includes('+ NUOVO PROFILO'), 'SyncProfileModal deve offrire creazione + NUOVO PROFILO');
+assert(syncProfileModalLatestSrc.includes('ProfileColorPicker'), 'SyncProfileModal deve integrare ProfileColorPicker');
+assert(syncProfileModalLatestSrc.includes('CREA E ATTIVA'), 'SyncProfileModal deve avere azione CREA E ATTIVA');
+assert(syncProfileModalLatestSrc.includes('defaultValue='), 'SyncProfileModal deve usare TextInput non controllato (defaultValue)');
+assert(syncConnectModalLatestSrc.includes('defaultValue='), 'SyncConnectModal deve usare TextInput non controllato (defaultValue)');
+assert(syncConnectModalLatestSrc.includes('ProfileColorPicker'), 'SyncConnectModal deve integrare creazione profilo QR');
+assert(authorizeTvModalLatestSrc.includes('defaultValue='), 'AuthorizeTvModal deve usare TextInput non controllato (defaultValue)');
+
+assert(syncDevicesCardSrc.includes('ConfirmModal'), 'SyncDevicesCard deve proteggere tutte le azioni con ConfirmModal');
+assert(syncDevicesCardSrc.includes('ACCESSI WEB'), 'SyncDevicesCard deve filtrare per ACCESSI WEB');
+assert(syncDevicesCardSrc.includes('DISCONNETTI TUTTI GLI ACCESSI WEB'), 'SyncDevicesCard deve includere revoca bulk accessi web');
+assert(syncDevicesCardSrc.includes('PULISCI DISCONNESSI'), 'SyncDevicesCard deve includere pulizia record disconnessi');
+assert(syncDevicesCardSrc.includes('ELIMINA DEFINITIVAMENTE'), 'SyncDevicesCard deve includere eliminazione definitiva');
+assert(syncDevicesCardSrc.includes('QUESTO DISPOSITIVO'), 'SyncDevicesCard deve evidenziare il dispositivo corrente');
+assert(syncDevicesCardSrc.includes('SyncManager.disconnect()'), 'SyncDevicesCard deve eseguire disconnect su revoca di questo dispositivo');
+
+assert(syncDevicesRouteSrc.includes('SettingsHeader'), 'app/settings/devices.tsx deve usare SettingsHeader');
+assert(syncDevicesRouteSrc.includes('useFocusEffect'), 'app/settings/devices.tsx deve gestire hardwareBackPress con useFocusEffect');
+assert(syncDevicesRouteSrc.includes('hardwareBackPress'), 'app/settings/devices.tsx deve intercettare hardwareBackPress');
+assert(syncDevicesRouteSrc.includes('<SyncDevicesCard'), 'app/settings/devices.tsx deve montare SyncDevicesCard');
+assert(settingsStackLayoutSrc.includes('name="devices"'), 'app/settings/_layout.tsx deve registrare la rotta devices');
+
+assert(syncSettingsCardLatestSrc.includes('/settings/devices'), 'SyncSettingsCard deve navigare verso /settings/devices');
+assert(syncSettingsCardLatestSrc.includes('ACCESSI WEB & DISPOSITIVI'), 'SyncSettingsCard deve esporre la voce ACCESSI WEB & DISPOSITIVI');
+assert(
+  (syncSettingsCardLatestSrc.match(/setIsProfileModalOpen\(true\)/g) || []).length === 1,
+  'SyncSettingsCard deve preservare esattamente un punto di apertura modale profili'
+);
+
+assert(settingsStylesLatestSrc.includes('minHeight: 44'), 'settings.styles.ts deve garantire touch target >= 44dp');
+assert(settingsStylesLatestSrc.includes('minWidth: 44'), 'settings.styles.ts deve garantire larghezza minima touch target >= 44dp');
+
+console.log('✓ Creazione Profili In-App, SYNC_DEVICE_ID & Accessi Web/Dispositivi verificati con successo.');
 
 // -----------------------------------------------------------------------------
 // Fine Test

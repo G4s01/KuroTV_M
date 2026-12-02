@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Text,
   View,
@@ -31,8 +31,11 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
   onClose,
   onSuccess,
 }) => {
-  const [code, setCode] = useState('');
-  const [deviceLabel, setDeviceLabel] = useState('Android TV');
+  const codeRef = useRef('');
+  const deviceLabelRef = useRef('Android TV');
+  const [codeDefaultValue, setCodeDefaultValue] = useState('');
+  const [inputResetKey, setInputResetKey] = useState(0);
+  const [codeResetKey, setCodeResetKey] = useState(0);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -40,17 +43,31 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
 
   const primaryContrast = getContrastTextColor(theme.colors.primary);
 
+  useEffect(() => {
+    if (visible) {
+      codeRef.current = '';
+      deviceLabelRef.current = 'Android TV';
+      setCodeDefaultValue('');
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setInputResetKey((k) => k + 1);
+      setCodeResetKey((k) => k + 1);
+    }
+  }, [visible]);
+
   const handleClose = () => {
     if (isLoading) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setCode('');
+    codeRef.current = '';
+    setCodeDefaultValue('');
     setErrorMsg(null);
     setSuccessMsg(null);
     setIsScannerOpen(false);
+    setCodeResetKey((k) => k + 1);
     onClose();
   };
 
-  const handleChangeCode = (text: string) => {
+  const extractPairingCode = (text: string): string => {
     const clean = text.trim();
     const parsed = parseKuroSyncDeepLink(clean);
     let targetCode = parsed?.code || '';
@@ -62,12 +79,25 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
         targetCode = clean.toUpperCase();
       }
     }
-    setCode(targetCode.slice(0, 8));
-    setErrorMsg(null);
+    return targetCode.slice(0, 8);
+  };
+
+  const handleChangeCode = (text: string) => {
+    const clean = text.trim();
+    const parsed = parseKuroSyncDeepLink(clean);
+    if (parsed?.code || clean.includes('CODE=')) {
+      const extracted = extractPairingCode(clean);
+      codeRef.current = extracted;
+      setCodeDefaultValue(extracted);
+      setCodeResetKey((k) => k + 1);
+    } else {
+      codeRef.current = clean.toUpperCase().slice(0, 8);
+    }
+    if (errorMsg) setErrorMsg(null);
   };
 
   const handleAuthorizeWithCode = async (targetCode: string) => {
-    const clean = targetCode.trim();
+    const clean = targetCode.trim().toUpperCase();
     if (!clean || clean.length < 4) {
       setErrorMsg('INSERISCI IL CODICE A 6 CARATTERI MOSTRATO SULLA TV');
       return;
@@ -78,7 +108,11 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
     setSuccessMsg(null);
 
     try {
-      const res = await SyncManager.approveTvPairing(clean, activeProfileId, deviceLabel.trim());
+      const res = await SyncManager.approveTvPairing(
+        clean,
+        activeProfileId,
+        deviceLabelRef.current.trim()
+      );
       if (res.ok) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         setSuccessMsg('TV AUTORIZZATA CON SUCCESSO! IL DISPOSITIVO È ORA COLLEGATO.');
@@ -99,24 +133,15 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
   };
 
   const handleAuthorize = () => {
-    handleAuthorizeWithCode(code);
+    handleAuthorizeWithCode(codeRef.current);
   };
 
   const handleScanTvQr = (scannedData: string) => {
     setIsScannerOpen(false);
-    const clean = scannedData.trim();
-    const parsed = parseKuroSyncDeepLink(clean);
-    let targetCode = parsed?.code || '';
-    if (!targetCode) {
-      if (clean.includes('CODE=')) {
-        const match = clean.match(/CODE=([A-Z0-9]+)/i);
-        if (match && match[1]) targetCode = match[1].toUpperCase();
-      } else {
-        targetCode = clean.toUpperCase();
-      }
-    }
-    const extracted = targetCode.slice(0, 8);
-    setCode(extracted);
+    const extracted = extractPairingCode(scannedData);
+    codeRef.current = extracted;
+    setCodeDefaultValue(extracted);
+    setCodeResetKey((k) => k + 1);
     setErrorMsg(null);
     if (extracted.length >= 4) {
       handleAuthorizeWithCode(extracted);
@@ -205,6 +230,7 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
               CODICE ACCOPPIAMENTO TV
             </Text>
             <TextInput
+              key={`tv-code-${codeResetKey}`}
               style={[
                 styles.syncCodeInput,
                 {
@@ -213,12 +239,17 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
                   color: theme.colors.text,
                 },
               ]}
-              value={code}
+              defaultValue={codeDefaultValue}
               onChangeText={handleChangeCode}
               placeholder="K7X9P2"
               placeholderTextColor={theme.colors.textMuted}
               autoCapitalize="characters"
               autoCorrect={false}
+              spellCheck={false}
+              autoComplete="off"
+              textContentType="none"
+              importantForAutofill="no"
+              disableFullscreenUI={true}
               maxLength={30}
               editable={!isLoading}
               accessibilityLabel="CODICE ACCOPPIAMENTO"
@@ -255,6 +286,7 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
               NOME DISPOSITIVO (OPZIONALE)
             </Text>
             <TextInput
+              key={`tv-label-${inputResetKey}`}
               style={[
                 styles.syncInput,
                 {
@@ -263,11 +295,18 @@ export const AuthorizeTvModal: React.FC<AuthorizeTvModalProps> = React.memo(({
                   color: theme.colors.text,
                 },
               ]}
-              value={deviceLabel}
-              onChangeText={setDeviceLabel}
+              defaultValue="Android TV"
+              onChangeText={(text) => {
+                deviceLabelRef.current = text;
+              }}
               placeholder="Android TV Salotto"
               placeholderTextColor={theme.colors.textMuted}
               autoCorrect={false}
+              spellCheck={false}
+              autoComplete="off"
+              textContentType="none"
+              importantForAutofill="no"
+              disableFullscreenUI={true}
               editable={!isLoading}
               accessibilityLabel="NOME DISPOSITIVO"
             />

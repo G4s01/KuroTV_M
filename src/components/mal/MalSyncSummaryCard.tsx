@@ -9,6 +9,7 @@ import {
   MalAuthService,
   MalSyncService,
   addMalDataListener,
+  addMalSettingsListener,
   getMalSettings,
   type MalAuthStatus,
 } from '@/services/mal';
@@ -35,8 +36,14 @@ export const MalSyncSummaryCard: React.FC = React.memo(function MalSyncSummaryCa
       setPendingCount(MalSyncService.getPendingUpdatesCount());
     };
     refresh();
-    const unsub = addMalDataListener(refresh);
-    return unsub;
+    const unsubData = addMalDataListener(refresh);
+    const unsubSettings = addMalSettingsListener((nextSettings) => {
+      setMalSettings(nextSettings);
+    });
+    return () => {
+      unsubData();
+      unsubSettings();
+    };
   }, []);
 
   return (

@@ -1,12 +1,13 @@
-import type {
-  AnimeItem,
-  ContinueWatchingItem,
-  WatchHistoryItem,
-  WatchProgressItem,
-  SearchHistoryItem,
-  LocalStorageState,
-  RemotePullResponse,
-  MergeResult,
+import {
+  normalizeMalSettings,
+  type AnimeItem,
+  type ContinueWatchingItem,
+  type WatchHistoryItem,
+  type WatchProgressItem,
+  type SearchHistoryItem,
+  type LocalStorageState,
+  type RemotePullResponse,
+  type MergeResult,
 } from './types';
 
 /**
@@ -238,11 +239,18 @@ export function mergeLocalAndRemote(
   // --------------------------------------------------------------------------
   // 5. Shared Settings
   // --------------------------------------------------------------------------
-  const sharedSettings = {
+  const sharedSettings: Record<string, any> = {
     ...local.sharedSettings,
     ...remote.deltas?.sharedSettings,
     ...(localPendingMutations?.sharedSettings || {}),
   };
+  if (
+    'malSettings' in sharedSettings &&
+    sharedSettings.malSettings !== undefined &&
+    sharedSettings.malSettings !== null
+  ) {
+    sharedSettings.malSettings = normalizeMalSettings(sharedSettings.malSettings);
+  }
 
   // --------------------------------------------------------------------------
   // 6. Search History: tombstone dominance & timestamp ordering

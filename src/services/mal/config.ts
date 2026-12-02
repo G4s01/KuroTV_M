@@ -1,5 +1,5 @@
 import { AppStorage, StorageKeys } from '../storage/app-storage';
-import type { MalAuthSyncRecord } from '../sync/types';
+import { normalizeMalSettings, type MalAuthSyncRecord } from '../sync/types';
 import type {
   MalAnimeListEntry,
   MalAutoSyncMode,
@@ -174,8 +174,13 @@ export function getMalSettings(scopeId?: string): MalSettings {
   };
 }
 
-export function saveMalSettings(partial: Partial<MalSettings>, scopeId?: string): MalSettings {
-  const current = getMalSettings(scopeId);
+export function saveMalSettings(
+  partial: Partial<MalSettings>,
+  scopeId?: string,
+  isRemoteSync = false
+): MalSettings {
+  const effectiveScope = (scopeId ?? getActiveMalProfileScope()).trim() || 'local';
+  const current = getMalSettings(effectiveScope);
   let nextMode: MalAutoSyncMode = current.autoSyncMode;
   if (
     partial.autoSyncMode === 'off' ||
@@ -191,7 +196,7 @@ export function saveMalSettings(partial: Partial<MalSettings>, scopeId?: string)
       : 'off';
   }
 
-  const next: MalSettings = {
+  const next: MalSettings = normalizeMalSettings({
     ...current,
     ...partial,
     autoSyncMode: nextMode,
@@ -203,8 +208,11 @@ export function saveMalSettings(partial: Partial<MalSettings>, scopeId?: string)
     watchingThresholdEpisodes: clampMalWatchingThresholdEpisodes(
       partial.watchingThresholdEpisodes ?? current.watchingThresholdEpisodes
     ),
-  };
-  AppStorage.setObject(getMalScopedKey(StorageKeys.MAL_SETTINGS, scopeId), next);
+  });
+  AppStorage.setObject(getMalScopedKey(StorageKeys.MAL_SETTINGS, effectiveScope), next);
+  if (!isRemoteSync && effectiveScope !== 'local' && effectiveScope === AppStorage.getActiveMalScopeId()) {
+    AppStorage.recordSyncMutation('sharedSettings', { malSettings: next });
+  }
   notifyMalSettingsListeners(next);
   notifyMalDataListeners();
   return next;

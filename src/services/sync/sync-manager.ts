@@ -11,17 +11,27 @@ import {
   clearSyncedMalProfileData,
   getActiveMalProfileScope,
   getMalAuthSyncRecordForScope,
+  getMalSettings,
+  notifyMalSettingsListeners,
+  saveMalSettings,
 } from '../mal/config';
 import { MalAuthService } from '../mal/auth';
 import { MalSyncService } from '../mal/sync';
-import type {
-  DeltaPushRequest,
-  LocalStorageState,
-  ProfileItem,
-  WatchProgressItem,
-  AnimeItem,
-  ContinueWatchingItem,
-  WatchHistoryItem,
+import {
+  normalizeMalSettings,
+  type DeltaPushRequest,
+  type LocalStorageState,
+  type ProfileItem,
+  type CreateProfileRequest,
+  type UpdateProfileRequest,
+  type DeviceType,
+  type DeviceItem,
+  type UpdateDeviceRequest,
+  type RevokeWebSessionsRequest,
+  type WatchProgressItem,
+  type AnimeItem,
+  type ContinueWatchingItem,
+  type WatchHistoryItem,
 } from './types';
 import type { SaveProgressPayload } from '../storage/app-storage';
 
@@ -148,6 +158,22 @@ function sanitizePushPayload(
       }));
   }
 
+  if (sanitized.sharedSettings && typeof sanitized.sharedSettings === 'object' && !Array.isArray(sanitized.sharedSettings)) {
+    const nextSharedSettings: Record<string, any> = { ...sanitized.sharedSettings };
+    if ('malSettings' in nextSharedSettings) {
+      if (
+        nextSharedSettings.malSettings &&
+        typeof nextSharedSettings.malSettings === 'object' &&
+        !Array.isArray(nextSharedSettings.malSettings)
+      ) {
+        nextSharedSettings.malSettings = normalizeMalSettings(nextSharedSettings.malSettings);
+      } else {
+        delete nextSharedSettings.malSettings;
+      }
+    }
+    sanitized.sharedSettings = nextSharedSettings;
+  }
+
   if (Array.isArray(sanitized.deletions)) {
     const validTypes = new Set([
       'favorite',
@@ -176,6 +202,7 @@ class SyncManagerClass {
   private client: KuroSyncClient;
   private isSyncing = false;
   private lastError: string | null = null;
+  private lastSwitchStatus: number | undefined = undefined;
   private listeners = new Set<(status: SyncStatus) => void>();
   private lastKnownServerUrl = '';
 
@@ -964,6 +991,7 @@ class SyncManagerClass {
 
       AppStorage.setString(StorageKeys.SYNC_SERVER_URL, cleanUrl);
       AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, token);
+      if (loginRes.deviceId) AppStorage.setString(StorageKeys.SYNC_DEVICE_ID, loginRes.deviceId);
       if (activeProfileId) AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, activeProfileId);
       if (activeProfileName) AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeProfileName);
       AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
@@ -1118,6 +1146,7 @@ class SyncManagerClass {
     try {
       this.isSyncing = true;
       this.lastError = null;
+      this.lastSwitchStatus = undefined;
       this.notify();
 
       this.cancelAutoSync();
@@ -1217,8 +1246,23 @@ class SyncManagerClass {
       }
 
       AppStorage.setObject(StorageKeys.SEARCH_HISTORY, mergedState.searchHistory.slice(0, 50));
+      let appliedRemoteMalSettings = false;
       if (mergedState.sharedSettings && Object.keys(mergedState.sharedSettings).length > 0) {
-        AppStorage.saveSettings(mergedState.sharedSettings);
+        const { malSettings: mergedMalSettings, ...appSharedSettings } = mergedState.sharedSettings;
+        if (Object.keys(appSharedSettings).length > 0) {
+          AppStorage.saveSettings(appSharedSettings, true);
+        }
+        if (
+          mergedMalSettings &&
+          typeof mergedMalSettings === 'object' &&
+          !Array.isArray(mergedMalSettings)
+        ) {
+          saveMalSettings(mergedMalSettings, profileId, true);
+          appliedRemoteMalSettings = true;
+        }
+      }
+      if (!appliedRemoteMalSettings) {
+        notifyMalSettingsListeners(getMalSettings(profileId));
       }
       if (serverSupportsMalAuth) {
         applyRemoteMalAuthRecordForScope(profileId, mergedState.malAuth ?? null, { notify: false });
@@ -1235,6 +1279,7 @@ class SyncManagerClass {
       return true;
     } catch (err: any) {
       this.isSyncing = false;
+      this.lastSwitchStatus = typeof err?.status === 'number' ? err.status : undefined;
       this.lastError = err?.message || 'Cambio profilo fallito';
       this.notify();
       return false;
@@ -1243,8 +1288,7 @@ class SyncManagerClass {
 
   /**
    * Switches profile with automated retries and visual feedback.
-   * In case of persistent failure, automatically logs out and signals caller
-   * to propose a re-login (QR or manual).
+   * Logs out only on explicit authentication errors (401/403), preserving local credentials on offline/500 failures.
    */
   async switchProfileWithRetries(
     profileId: string,
@@ -1261,6 +1305,7 @@ class SyncManagerClass {
     }
 
     let lastError = '';
+    let lastStatus: number | undefined;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
         if (onRetry) {
@@ -1275,15 +1320,373 @@ class SyncManagerClass {
         return { ok: true };
       }
       lastError = this.getStatus().lastError || 'Passaggio al profilo fallito';
+      lastStatus = this.lastSwitchStatus;
+      if (isSyncAuthError(lastError, lastStatus)) {
+        break;
+      }
     }
 
-    // All retries failed -> auto-logout
-    await this.disconnect();
+    if (isSyncAuthError(lastError, lastStatus)) {
+      await this.disconnect();
+      return {
+        ok: false,
+        error: lastError || 'Sessione o token KuroSync non autorizzati',
+        wasLoggedOut: true,
+      };
+    }
+
     return {
       ok: false,
       error: lastError || 'Passaggio al profilo fallito dopo diversi tentativi',
-      wasLoggedOut: true,
+      wasLoggedOut: false,
     };
+  }
+
+  private async handleAuthenticatedMutationError(
+    err: any,
+    fallbackMessage: string,
+    allowLogout = true
+  ): Promise<{ error: string; status?: number; wasLoggedOut: boolean }> {
+    const status = typeof err?.status === 'number' ? err.status : undefined;
+    const error = err?.message || fallbackMessage;
+    if (allowLogout && isSyncAuthError(error, status)) {
+      await this.disconnect();
+      return { error, status, wasLoggedOut: true };
+    }
+    return { error, status, wasLoggedOut: false };
+  }
+
+  async createProfile(
+    req: CreateProfileRequest,
+    options?: { serverUrl?: string; deviceToken?: string }
+  ): Promise<{
+    ok: boolean;
+    profile?: ProfileItem;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    const trimmedName = (req.name || '').trim();
+    if (!trimmedName) {
+      return { ok: false, error: 'Inserisci un nome per il profilo' };
+    }
+
+    const explicitToken = options?.deviceToken?.trim();
+    if (explicitToken) {
+      if (options?.serverUrl?.trim()) {
+        this.client.setBaseUrl(options.serverUrl.trim().replace(/\/+$/, ''));
+      }
+      this.client.setDeviceToken(explicitToken);
+    } else {
+      if (!this.isConnected()) {
+        return { ok: false, error: 'KuroSync non collegato' };
+      }
+      this.ensureClientConfigured();
+    }
+
+    try {
+      const res = await this.client.createProfile({
+        name: trimmedName,
+        ...(req.avatarColor ? { avatarColor: req.avatarColor } : {}),
+      });
+      this.lastError = null;
+      this.notify();
+      return { ok: true, profile: res.profile };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile creare il profilo',
+        !explicitToken
+      );
+      this.lastError = handled.error;
+      this.notify();
+      return { ok: false, ...handled };
+    }
+  }
+
+  async createProfileAndSwitch(
+    req: CreateProfileRequest,
+    maxRetries = 2,
+    onRetry?: (attempt: number, maxRetries: number, error: string) => void
+  ): Promise<{
+    ok: boolean;
+    profile?: ProfileItem;
+    error?: string;
+    wasLoggedOut?: boolean;
+  }> {
+    const createRes = await this.createProfile(req);
+    if (!createRes.ok || !createRes.profile) {
+      return {
+        ok: false,
+        error: createRes.error || 'Impossibile creare il profilo',
+        wasLoggedOut: createRes.wasLoggedOut,
+      };
+    }
+
+    const switchRes = await this.switchProfileWithRetries(
+      createRes.profile.id,
+      createRes.profile.name,
+      maxRetries,
+      onRetry
+    );
+    if (!switchRes.ok) {
+      return {
+        ok: false,
+        profile: createRes.profile,
+        error: switchRes.error || 'Profilo creato ma passaggio non riuscito',
+        wasLoggedOut: switchRes.wasLoggedOut,
+      };
+    }
+
+    return {
+      ok: true,
+      profile: createRes.profile,
+    };
+  }
+
+  async updateProfile(
+    id: string,
+    req: UpdateProfileRequest
+  ): Promise<{
+    ok: boolean;
+    profile?: ProfileItem;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    if (!this.isConnected() || !id) {
+      return { ok: false, error: 'KuroSync non collegato o profilo non valido' };
+    }
+    this.ensureClientConfigured();
+
+    try {
+      const res = await this.client.updateProfile(id, req);
+      if (res.profile && AppStorage.getString(StorageKeys.SYNC_PROFILE_ID) === res.profile.id) {
+        AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, res.profile.name);
+        this.notify();
+      }
+      return { ok: true, profile: res.profile };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile aggiornare il profilo'
+      );
+      return { ok: false, ...handled };
+    }
+  }
+
+  async deleteProfile(id: string): Promise<{
+    ok: boolean;
+    deletedId?: string;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    if (!this.isConnected() || !id) {
+      return { ok: false, error: 'KuroSync non collegato o profilo non valido' };
+    }
+    this.ensureClientConfigured();
+
+    try {
+      const res = await this.client.deleteProfile(id);
+      return { ok: true, deletedId: res.deletedId };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile eliminare il profilo'
+      );
+      return { ok: false, ...handled };
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Connected Devices & Web Sessions Management
+  // --------------------------------------------------------------------------
+
+  getCurrentDeviceId(): string {
+    return (AppStorage.getString(StorageKeys.SYNC_DEVICE_ID) || '').trim();
+  }
+
+  async listDevices(options?: {
+    profileId?: string;
+    deviceType?: DeviceType;
+  }): Promise<{
+    ok: boolean;
+    devices: DeviceItem[];
+    currentDeviceId?: string;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    if (!this.isConnected()) {
+      return { ok: false, devices: [], error: 'KuroSync non collegato' };
+    }
+    this.ensureClientConfigured();
+
+    try {
+      const res = await this.client.listDevices(options);
+      const devices = Array.isArray(res.devices) ? res.devices : [];
+      const resolvedCurrentId =
+        res.currentDeviceId || devices.find((d) => d.is_current)?.id || this.getCurrentDeviceId();
+      if (resolvedCurrentId) {
+        AppStorage.setString(StorageKeys.SYNC_DEVICE_ID, resolvedCurrentId);
+      }
+      return {
+        ok: true,
+        devices,
+        currentDeviceId: resolvedCurrentId || undefined,
+      };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile recuperare i dispositivi'
+      );
+      return { ok: false, devices: [], ...handled };
+    }
+  }
+
+  async updateDevice(
+    id: string,
+    req: UpdateDeviceRequest
+  ): Promise<{
+    ok: boolean;
+    device?: DeviceItem;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    if (!this.isConnected() || !id) {
+      return { ok: false, error: 'KuroSync non collegato o dispositivo non valido' };
+    }
+    this.ensureClientConfigured();
+
+    try {
+      const res = await this.client.updateDevice(id, req);
+      return { ok: true, device: res.device };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile aggiornare il dispositivo'
+      );
+      return { ok: false, ...handled };
+    }
+  }
+
+  async revokeDevice(id: string): Promise<{
+    ok: boolean;
+    revokedId?: string;
+    revokedAt?: number;
+    deletedId?: string;
+    purged?: boolean;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    if (!this.isConnected() || !id) {
+      return { ok: false, error: 'KuroSync non collegato o dispositivo non valido' };
+    }
+    this.ensureClientConfigured();
+
+    try {
+      const res = await this.client.revokeDevice(id);
+      return {
+        ok: true,
+        revokedId: res.revokedId,
+        revokedAt: res.revokedAt,
+        deletedId: res.deletedId,
+        purged: res.purged,
+      };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile disconnettere il dispositivo'
+      );
+      return { ok: false, ...handled };
+    }
+  }
+
+  async deleteDevicePermanently(id: string): Promise<{
+    ok: boolean;
+    deletedId?: string;
+    purged?: boolean;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    if (!this.isConnected() || !id) {
+      return { ok: false, error: 'KuroSync non collegato o dispositivo non valido' };
+    }
+    this.ensureClientConfigured();
+
+    try {
+      const res = await this.client.deleteDevicePermanently(id);
+      return { ok: true, deletedId: res.deletedId, purged: res.purged };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile eliminare definitivamente il dispositivo'
+      );
+      return { ok: false, ...handled };
+    }
+  }
+
+  async purgeRevokedDevices(options?: {
+    profileId?: string;
+    deviceType?: DeviceType;
+  }): Promise<{
+    ok: boolean;
+    purgedCount: number;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    if (!this.isConnected()) {
+      return { ok: false, purgedCount: 0, error: 'KuroSync non collegato' };
+    }
+    this.ensureClientConfigured();
+
+    try {
+      const res = await this.client.purgeRevokedDevices(options);
+      return {
+        ok: true,
+        purgedCount: typeof res.purgedCount === 'number' ? res.purgedCount : 0,
+      };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile rimuovere i dispositivi disconnessi'
+      );
+      return { ok: false, purgedCount: 0, ...handled };
+    }
+  }
+
+  async revokeWebSessions(req?: RevokeWebSessionsRequest): Promise<{
+    ok: boolean;
+    revokedCount: number;
+    revokedAt?: number;
+    error?: string;
+    status?: number;
+    wasLoggedOut?: boolean;
+  }> {
+    if (!this.isConnected()) {
+      return { ok: false, revokedCount: 0, error: 'KuroSync non collegato' };
+    }
+    this.ensureClientConfigured();
+
+    try {
+      const res = await this.client.revokeWebSessions(req);
+      return {
+        ok: true,
+        revokedCount: typeof res.revokedCount === 'number' ? res.revokedCount : 0,
+        revokedAt: res.revokedAt,
+      };
+    } catch (err: any) {
+      const handled = await this.handleAuthenticatedMutationError(
+        err,
+        'Impossibile disconnettere le sessioni web'
+      );
+      return { ok: false, revokedCount: 0, ...handled };
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -1398,6 +1801,7 @@ class SyncManagerClass {
       // 2. Read local MMKV state
       const settings = AppStorage.getSettings();
       const aniSkip = AppStorage.getAniSkipSettings();
+      const activeScopeId = getActiveMalProfileScope();
       const sharedSettings: Record<string, any> = {
         aniSkipSettings: aniSkip,
         endingThresholdSeconds: settings.endingThresholdSeconds,
@@ -1410,8 +1814,10 @@ class SyncManagerClass {
         searchHistoryRetentionDays: settings.searchHistoryRetentionDays,
         playerTapDelayMs: settings.playerTapDelayMs,
       };
+      if (activeScopeId !== 'local') {
+        sharedSettings.malSettings = getMalSettings(activeScopeId);
+      }
 
-      const activeScopeId = getActiveMalProfileScope();
       const localMalAuth = serverSupportsMalAuth
         ? getMalAuthSyncRecordForScope(activeScopeId)
         : undefined;
@@ -1460,7 +1866,18 @@ class SyncManagerClass {
       AppStorage.setObject(StorageKeys.SEARCH_HISTORY, mergedState.searchHistory.slice(0, 50));
 
       if (mergedState.sharedSettings) {
-        AppStorage.saveSettings(mergedState.sharedSettings, true);
+        const { malSettings: mergedMalSettings, ...appSharedSettings } = mergedState.sharedSettings;
+        if (Object.keys(appSharedSettings).length > 0) {
+          AppStorage.saveSettings(appSharedSettings, true);
+        }
+        if (
+          activeScopeId !== 'local' &&
+          mergedMalSettings &&
+          typeof mergedMalSettings === 'object' &&
+          !Array.isArray(mergedMalSettings)
+        ) {
+          saveMalSettings(mergedMalSettings, activeScopeId, true);
+        }
       }
       if (serverSupportsMalAuth && activeScopeId !== 'local') {
         const malAuthChanged = applyRemoteMalAuthRecordForScope(
