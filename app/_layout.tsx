@@ -160,9 +160,9 @@ function RootNavigation() {
         hasShownProxyBlockPromptRef.current = true;
         setProxyBlockPrompt({
           visible: true,
-          title: 'CONNESSIONE KUROSYNC BLOCCATA',
+          title: 'ERRORE KUROSYNC',
           message:
-            "Il server o Cloudflare ha rifiutato l'accesso (es. VPN attiva o IP estero bloccato). Credenziali e modifiche locali restano al sicuro.\n\nPuoi ignorare per questa sessione o mettere in pausa la sincronizzazione.",
+            'Impossibile comunicare con il server. Credenziali e dati locali restano al sicuro.\n\nPuoi ignorare per ora o mettere in pausa la sincronizzazione.',
         });
       }
     }, 1500);

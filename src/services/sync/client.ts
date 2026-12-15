@@ -216,7 +216,7 @@ export class KuroSyncClient {
     }
 
     if (isProxyBlock) {
-      errorMessage = `Accesso bloccato da Cloudflare / Proxy (HTTP ${res.status}). Verifica VPN o IP autorizzato.`;
+      errorMessage = `Connessione al server rifiutata (HTTP ${res.status}).`;
     }
 
     throw new KuroSyncHttpError(errorMessage, {

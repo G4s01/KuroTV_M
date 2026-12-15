@@ -216,7 +216,7 @@ export default function SettingsScreen() {
     : syncStatus.isPaused
       ? `IN PAUSA • ${syncProfileLabel}${syncStatus.pendingCount > 0 ? ` (${syncStatus.pendingCount} IN CODA)` : ''}`
       : isSyncProxyBlocked
-        ? `BLOCCATO (VPN / PROXY) • ${syncProfileLabel}`
+        ? `ERRORE SYNC • ${syncProfileLabel}`
         : `CONNESSO • ${syncProfileLabel}`;
 
   const malSubtitle = malStatus.isConnected
@@ -363,7 +363,7 @@ export default function SettingsScreen() {
                       : syncStatus.isPaused
                         ? 'IN PAUSA'
                         : isSyncProxyBlocked
-                          ? 'BLOCCATO (VPN / PROXY)'
+                          ? 'ERRORE SYNC'
                           : 'SINCRONIZZATO'}
                 </Text>
               </View>

@@ -69,7 +69,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
     : syncStatus.isPaused
       ? 'IN PAUSA'
       : isProxyBlockedVisible
-        ? 'BLOCCATO (PROXY)'
+        ? 'ERRORE SYNC'
         : 'CONNESSO';
 
   useEffect(() => {
@@ -100,11 +100,6 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
     Haptics.selectionAsync().catch(() => {});
     setSyncFeedback(null);
     SyncManager.setPaused(!syncStatus.isPaused);
-  };
-
-  const handleDismissError = () => {
-    Haptics.selectionAsync().catch(() => {});
-    SyncManager.dismissError();
   };
 
   const handleDisconnectConfirm = async () => {
@@ -291,8 +286,8 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
                   numberOfLines={2}
                 >
                   {syncStatus.isPaused
-                    ? 'SOSPESA (VPN / OFFLINE) • DATI SALVATI IN CODA'
-                    : 'SOSPENDI SYNC AUTOMATICI QUANDO SEI SOTTO VPN'}
+                    ? 'SOSPESA • DATI SALVATI IN LOCALE'
+                    : 'SOSPENDI SINCRONIZZAZIONE AUTOMATICA'}
                 </Text>
               </View>
             </View>
@@ -350,7 +345,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
             <Ionicons name="chevron-forward" size={18} color={theme.colors.textMuted} />
           </Pressable>
 
-          {/* Feedback or dismissible error notice */}
+          {/* Feedback or error notice */}
           {syncFeedback ? (
             <View
               style={[
@@ -369,89 +364,26 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
           ) : syncStatus.lastError && !syncStatus.isErrorDismissed ? (
             <View
               style={[
-                styles.syncNoticeCard,
+                styles.syncNoticeBox,
                 {
                   backgroundColor: `${isProxyBlockedVisible ? warningColor : errorColor}18`,
                   borderColor: isProxyBlockedVisible ? warningColor : errorColor,
                 },
               ]}
             >
-              <View style={styles.syncNoticeHeaderRow}>
-                <Ionicons
-                  name={isProxyBlockedVisible ? 'shield-outline' : 'alert-circle'}
-                  size={16}
-                  color={isProxyBlockedVisible ? warningColor : errorColor}
-                />
-                <Text
-                  style={[
-                    styles.syncNoticeText,
-                    { color: isProxyBlockedVisible ? warningColor : errorColor },
-                  ]}
-                >
-                  {syncStatus.lastError}
-                </Text>
-              </View>
-
-              <View style={styles.syncNoticeActionsRow}>
-                {isProxyBlockedVisible && !syncStatus.isPaused ? (
-                  <Pressable
-                    style={[
-                      styles.syncNoticeActionBtn,
-                      {
-                        backgroundColor: warningColor,
-                        borderColor: warningColor,
-                      },
-                    ]}
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      SyncManager.setPaused(true);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel="PAUSA SINCRONIZZAZIONE"
-                  >
-                    <Ionicons
-                      name="pause-circle-outline"
-                      size={14}
-                      color={getContrastTextColor(warningColor)}
-                    />
-                    <Text
-                      style={[
-                        styles.syncNoticeActionBtnText,
-                        { color: getContrastTextColor(warningColor) },
-                      ]}
-                    >
-                      PAUSA SYNC
-                    </Text>
-                  </Pressable>
-                ) : null}
-
-                <Pressable
-                  style={[
-                    styles.syncNoticeActionBtn,
-                    {
-                      backgroundColor: theme.colors.card,
-                      borderColor: isProxyBlockedVisible ? warningColor : errorColor,
-                    },
-                  ]}
-                  onPress={handleDismissError}
-                  accessibilityRole="button"
-                  accessibilityLabel="IGNORA ERRORE"
-                >
-                  <Ionicons
-                    name="close-circle-outline"
-                    size={14}
-                    color={isProxyBlockedVisible ? warningColor : errorColor}
-                  />
-                  <Text
-                    style={[
-                      styles.syncNoticeActionBtnText,
-                      { color: isProxyBlockedVisible ? warningColor : errorColor },
-                    ]}
-                  >
-                    IGNORA
-                  </Text>
-                </Pressable>
-              </View>
+              <Ionicons
+                name={isProxyBlockedVisible ? 'cloud-offline-outline' : 'alert-circle'}
+                size={15}
+                color={isProxyBlockedVisible ? warningColor : errorColor}
+              />
+              <Text
+                style={[
+                  styles.syncNoticeText,
+                  { color: isProxyBlockedVisible ? warningColor : errorColor },
+                ]}
+              >
+                {syncStatus.lastError}
+              </Text>
             </View>
           ) : null}
 

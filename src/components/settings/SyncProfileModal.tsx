@@ -262,12 +262,36 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
           <View style={styles.syncModalHeader}>
             <View style={styles.syncModalTitleRow}>
               <Ionicons
-                name={viewMode === 'create' ? 'person-add-outline' : 'people-outline'}
+                name={
+                  viewMode === 'create'
+                    ? 'person-add-outline'
+                    : isPausedPrompt
+                      ? 'pause-circle-outline'
+                      : errorMsg && profiles.length === 0
+                        ? 'cloud-offline-outline'
+                        : 'people-outline'
+                }
                 size={18}
-                color={theme.colors.primary}
+                color={
+                  viewMode === 'create'
+                    ? theme.colors.primary
+                    : isPausedPrompt
+                      ? warningColor
+                      : errorMsg && profiles.length === 0
+                        ? isProxyBlocked
+                          ? warningColor
+                          : errorColor
+                        : theme.colors.primary
+                }
               />
               <Text style={[styles.syncModalTitle, { color: theme.colors.text }]}>
-                {viewMode === 'create' ? 'NUOVO PROFILO' : 'CAMBIA PROFILO'}
+                {viewMode === 'create'
+                  ? 'NUOVO PROFILO'
+                  : isPausedPrompt
+                    ? 'KUROSYNC IN PAUSA'
+                    : errorMsg && profiles.length === 0
+                      ? 'ERRORE KUROSYNC'
+                      : 'CAMBIA PROFILO'}
               </Text>
             </View>
             <Pressable
@@ -479,20 +503,20 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
           ) : (
             <View style={{ gap: 12 }}>
               {errorMsg ? (
-                <View
-                  style={[
-                    styles.syncNoticeCard,
-                    {
-                      backgroundColor: `${isProxyBlocked ? warningColor : errorColor}18`,
-                      borderColor: isProxyBlocked ? warningColor : errorColor,
-                      marginTop: 0,
-                    },
-                  ]}
-                >
-                  <View style={styles.syncNoticeHeaderRow}>
+                <View style={{ gap: 12 }}>
+                  <View
+                    style={[
+                      styles.syncNoticeBox,
+                      {
+                        backgroundColor: `${isProxyBlocked ? warningColor : errorColor}18`,
+                        borderColor: isProxyBlocked ? warningColor : errorColor,
+                        marginTop: 0,
+                      },
+                    ]}
+                  >
                     <Ionicons
-                      name={isProxyBlocked ? 'shield-outline' : 'alert-circle'}
-                      size={15}
+                      name={isProxyBlocked ? 'cloud-offline-outline' : 'alert-circle'}
+                      size={16}
                       color={isProxyBlocked ? warningColor : errorColor}
                     />
                     <Text
@@ -505,12 +529,13 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
                     </Text>
                   </View>
 
-                  <View style={styles.syncNoticeActionsRow}>
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
                     {isProxyBlocked && !SyncManager.isPaused() ? (
                       <Pressable
                         style={[
-                          styles.syncNoticeActionBtn,
+                          styles.syncBtn,
                           {
+                            flex: 1,
                             backgroundColor: warningColor,
                             borderColor: warningColor,
                           },
@@ -525,14 +550,15 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
                       >
                         <Ionicons
                           name="pause-circle-outline"
-                          size={14}
+                          size={15}
                           color={getContrastTextColor(warningColor)}
                         />
                         <Text
                           style={[
-                            styles.syncNoticeActionBtnText,
+                            styles.syncBtnText,
                             { color: getContrastTextColor(warningColor) },
                           ]}
+                          numberOfLines={1}
                         >
                           PAUSA SYNC
                         </Text>
@@ -541,8 +567,9 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
 
                     <Pressable
                       style={[
-                        styles.syncNoticeActionBtn,
+                        styles.syncBtn,
                         {
+                          flex: 1,
                           backgroundColor: theme.colors.card,
                           borderColor: isProxyBlocked ? warningColor : errorColor,
                         },
@@ -556,14 +583,15 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
                     >
                       <Ionicons
                         name="refresh-outline"
-                        size={14}
+                        size={15}
                         color={isProxyBlocked ? warningColor : errorColor}
                       />
                       <Text
                         style={[
-                          styles.syncNoticeActionBtnText,
+                          styles.syncBtnText,
                           { color: isProxyBlocked ? warningColor : errorColor },
                         ]}
+                        numberOfLines={1}
                       >
                         RIPROVA
                       </Text>
@@ -645,24 +673,26 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
                 </ScrollView>
               ) : null}
 
-              <Pressable
-                style={[
-                  styles.profileCreateBtn,
-                  {
-                    backgroundColor: `${theme.colors.primary}18`,
-                    borderColor: `${theme.colors.primary}66`,
-                  },
-                ]}
-                onPress={handleOpenCreateForm}
-                disabled={isBusy}
-                accessibilityRole="button"
-                accessibilityLabel="NUOVO PROFILO"
-              >
-                <Ionicons name="add-circle-outline" size={17} color={theme.colors.primary} />
-                <Text style={[styles.profileCreateBtnText, { color: theme.colors.primary }]}>
-                  + NUOVO PROFILO
-                </Text>
-              </Pressable>
+              {!errorMsg ? (
+                <Pressable
+                  style={[
+                    styles.profileCreateBtn,
+                    {
+                      backgroundColor: `${theme.colors.primary}18`,
+                      borderColor: `${theme.colors.primary}66`,
+                    },
+                  ]}
+                  onPress={handleOpenCreateForm}
+                  disabled={isBusy}
+                  accessibilityRole="button"
+                  accessibilityLabel="NUOVO PROFILO"
+                >
+                  <Ionicons name="add-circle-outline" size={17} color={theme.colors.primary} />
+                  <Text style={[styles.profileCreateBtnText, { color: theme.colors.primary }]}>
+                    + NUOVO PROFILO
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           )}
         </Pressable>

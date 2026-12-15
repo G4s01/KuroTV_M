@@ -7943,9 +7943,13 @@ const settingsHubVpnSrc = fs.readFileSync(
 );
 
 assert(syncCardVpnSrc.includes('PAUSA SINCRONIZZAZIONE'), 'SyncSettingsCard deve esporre il toggle PAUSA SINCRONIZZAZIONE');
-assert(syncCardVpnSrc.includes('IGNORA'), 'SyncSettingsCard deve esporre il pulsante IGNORA sugli errori');
+assert(!syncCardVpnSrc.includes('IGNORA'), 'SyncSettingsCard non deve duplicare pulsanti IGNORA dentro l avviso errore');
 assert(syncCardVpnSrc.includes('IN PAUSA'), 'SyncSettingsCard deve mostrare lo stato IN PAUSA');
+assert(syncCardVpnSrc.includes('ERRORE SYNC'), 'SyncSettingsCard deve usare la dicitura compatta ERRORE SYNC');
 assert(syncProfileVpnSrc.includes('isProxyBlocked'), 'SyncProfileModal deve gestire isProxyBlocked senza sloggare');
+assert(syncProfileVpnSrc.includes('ERRORE KUROSYNC'), 'SyncProfileModal deve mostrare titolo ERRORE KUROSYNC su errore caricamento profili');
+assert(syncProfileVpnSrc.includes('KUROSYNC IN PAUSA'), 'SyncProfileModal deve mostrare titolo KUROSYNC IN PAUSA quando sospeso');
+assert(syncProfileVpnSrc.includes('{!errorMsg ? ('), 'SyncProfileModal deve nascondere + NUOVO PROFILO quando presente un errore');
 assert(syncProfileVpnSrc.includes('RIPRENDI SYNC'), 'SyncProfileModal deve permettere di riprendere la sync se in pausa');
 assert(rootLayoutVpnSrc.includes('proxyBlockPrompt'), 'app/_layout.tsx deve mostrare proxyBlockPrompt non distruttivo');
 assert(rootLayoutVpnSrc.includes('isBackgroundSyncSuppressed'), 'app/_layout.tsx deve rispettare isBackgroundSyncSuppressed su AppState active');

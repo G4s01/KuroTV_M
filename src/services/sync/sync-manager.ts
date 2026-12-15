@@ -106,7 +106,7 @@ export function isSyncProxyBlockError(
   if (info.isProxyBlock || info.isHtmlResponse) return true;
   if (info.status === 403) return true;
   if (!info.message) return false;
-  return /cloudflare|error code:\s*1020|attention required|you have been blocked|accesso bloccato|\b403\b|\bforbidden\b/i.test(
+  return /cloudflare|error code:\s*1020|attention required|you have been blocked|accesso bloccato|connessione al server rifiutata|\b403\b|\bforbidden\b/i.test(
     info.message
   );
 }
