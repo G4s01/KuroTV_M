@@ -7,7 +7,7 @@ import {
   useWindowDimensions,
   Share,
 } from 'react-native';
-import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
+import { useLocalSearchParams, useRouter, useFocusEffect, useNavigation } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FlashList } from '@shopify/flash-list';
@@ -31,6 +31,7 @@ import {
   AnimeControlsBar,
   DownloadOptionsSheet,
   resolveAnimePlayTarget,
+  findEpisodeByDeepLinkToken,
 } from '@/components/anime';
 import { useResponsiveLayout } from '@/hooks';
 import type { Episode, VideoServer } from '@/types';
@@ -38,6 +39,7 @@ import { animeDetailStyles as styles } from '@/components/anime/anime.styles';
 
 export default function AnimeDetailScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const {
@@ -50,11 +52,18 @@ export default function AnimeDetailScreen() {
   } = useResponsiveLayout();
   const queryClient = useQueryClient();
   const { theme } = useTheme();
-  const { id } = useLocalSearchParams<{ id: string; title?: string }>();
+  const { id, autoPlayEpisode } = useLocalSearchParams<{
+    id: string;
+    title?: string;
+    autoPlayEpisode?: string;
+  }>();
 
   const animeId = Array.isArray(id) ? id[0] : id || '';
+  const requestedEpisodeToken = (
+    Array.isArray(autoPlayEpisode) ? autoPlayEpisode[0] : autoPlayEpisode || ''
+  ).trim();
 
-  const { data: anime, isLoading, isError, refetch } = useQuery(
+  const { data: anime, isLoading, isFetching, isPlaceholderData, isError, refetch } = useQuery(
     animeDetailQueryOptions(animeId, queryClient)
   );
 
@@ -119,8 +128,9 @@ export default function AnimeDetailScreen() {
   };
 
   const navigateToEpisode = React.useCallback(
-    (episode: Episode, overridePosition?: number) => {
+    (episode: Episode, overridePosition?: number, overrideServerId?: string) => {
       if (!anime) return;
+      const targetServerId = overrideServerId || selectedServerId;
       Haptics.selectionAsync().catch(() => {});
       const savedProg =
         AppStorage.getWatchProgress(anime.id, episode.number) ||
@@ -139,7 +149,7 @@ export default function AnimeDetailScreen() {
           episodeNumber: String(episode.number),
           episodeDataId: episode.dataId || '',
           animeTitle: anime.title,
-          serverId: selectedServerId,
+          serverId: targetServerId,
           thumbnail: anime.image || anime.thumbnail || '',
           position: String(resolvedPosition),
           totalEpisodes: String(anime.totalEpisodes ?? (anime.episodes?.length || '')),
@@ -148,6 +158,69 @@ export default function AnimeDetailScreen() {
     },
     [anime, animeId, selectedServerId, router]
   );
+
+  const autoPlayHandledKeyRef = React.useRef<string>('');
+  const autoPlayRefetchedKeyRef = React.useRef<string>('');
+
+  React.useEffect(() => {
+    if (!requestedEpisodeToken) {
+      autoPlayHandledKeyRef.current = '';
+      autoPlayRefetchedKeyRef.current = '';
+      return;
+    }
+    if (isPlaceholderData || !anime || !anime.episodes || anime.episodes.length === 0) {
+      return;
+    }
+
+    const handleKey = `${anime.id || animeId}::${requestedEpisodeToken}`;
+    if (autoPlayHandledKeyRef.current === handleKey) {
+      return;
+    }
+
+    const matched = findEpisodeByDeepLinkToken(anime.episodes, requestedEpisodeToken);
+    if (!matched) {
+      if (isFetching) {
+        return;
+      }
+      if (autoPlayRefetchedKeyRef.current !== handleKey) {
+        autoPlayRefetchedKeyRef.current = handleKey;
+        refetch().catch(() => {});
+        return;
+      }
+      autoPlayHandledKeyRef.current = handleKey;
+      try {
+        navigation.setParams({ autoPlayEpisode: undefined } as never);
+      } catch {
+        // Safe fallback if route param clearing is unsupported
+      }
+      return;
+    }
+
+    autoPlayHandledKeyRef.current = handleKey;
+    try {
+      navigation.setParams({ autoPlayEpisode: undefined } as never);
+    } catch {
+      // Safe fallback if route param clearing is unsupported
+    }
+
+    const ep = matched.episode;
+    const hasPreferredServer = ep.servers?.some((s) => s.id === selectedServerId);
+    const effectiveServerId = hasPreferredServer
+      ? selectedServerId
+      : matched.matchedServerId || ep.servers?.[0]?.id || selectedServerId;
+
+    navigateToEpisode(ep, undefined, effectiveServerId);
+  }, [
+    requestedEpisodeToken,
+    isPlaceholderData,
+    isFetching,
+    anime,
+    animeId,
+    navigation,
+    refetch,
+    selectedServerId,
+    navigateToEpisode,
+  ]);
 
   const handleRestartPlayback = React.useCallback(() => {
     const eps = anime?.episodes || [];

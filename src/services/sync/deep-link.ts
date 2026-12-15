@@ -5,8 +5,15 @@ export interface ParsedKuroSyncDeepLink {
   code?: string;
 }
 
+export interface ParsedAnimeWorldDeepLink {
+  animeId: string;
+  episodeToken?: string;
+  host: string;
+}
+
 const CUSTOM_SCHEME_REGEX = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/\/*/;
 const ACTION_HOSTS_AND_SEGMENTS = new Set(['sync', 'connect', 'pair', 'kurosync']);
+const ANIMEWORLD_HOST_REGEX = /^(?:[a-z0-9-]+\.)*animeworld\.[a-z]{2,}(?:\.[a-z]{2,})?$/i;
 
 function safeDecodeParam(value: string): string {
   try {
@@ -14,6 +21,75 @@ function safeDecodeParam(value: string): string {
   } catch {
     return value;
   }
+}
+
+function safeDecodePathSegment(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function parseHttpUrlParts(rawUrl: string): { host: string; pathname: string } | null {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+
+  try {
+    const parsed = new URL(trimmed);
+    return {
+      host: parsed.hostname.toLowerCase(),
+      pathname: parsed.pathname || '/',
+    };
+  } catch {
+    const match = trimmed.match(/^https?:\/\/([^/?#:]+)(?::\d+)?([^?#]*)/i);
+    if (!match) return null;
+    return {
+      host: match[1].toLowerCase(),
+      pathname: match[2] || '/',
+    };
+  }
+}
+
+/**
+ * Returns true when an incoming HTTP/HTTPS URL belongs to an AnimeWorld domain (any TLD).
+ */
+export function isAnimeWorldDeepLink(rawUrl: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.includes('expo-development-client')) return false;
+
+  const parts = parseHttpUrlParts(trimmed);
+  if (!parts) return false;
+  return ANIMEWORLD_HOST_REGEX.test(parts.host);
+}
+
+/**
+ * Extracts domain-agnostic AnimeWorld anime slug and optional episode token from
+ * URLs like `https://www.animeworld.ac/play/one-piece-subita.qzG-LE/HPKmX1`.
+ */
+export function parseAnimeWorldDeepLink(rawUrl: string): ParsedAnimeWorldDeepLink | null {
+  if (!isAnimeWorldDeepLink(rawUrl)) return null;
+  const parts = parseHttpUrlParts(rawUrl);
+  if (!parts) return null;
+
+  const segments = parts.pathname.split('/').filter(Boolean);
+  if (segments.length < 2) return null;
+
+  const firstSegment = segments[0].toLowerCase();
+  if (firstSegment !== 'play' && firstSegment !== 'anime') {
+    return null;
+  }
+
+  const animeId = safeDecodePathSegment(segments[1]).trim();
+  if (!animeId) return null;
+
+  const rawEpToken = segments.length >= 3 ? safeDecodePathSegment(segments[2]).trim() : '';
+  return {
+    animeId,
+    episodeToken: rawEpToken || undefined,
+    host: parts.host,
+  };
 }
 
 function getSchemeName(rawUrl: string): string | null {
@@ -64,6 +140,7 @@ export function parseKuroSyncDeepLink(deepLink: string): ParsedKuroSyncDeepLink 
   if (!deepLink) return null;
   const cleanLink = deepLink.trim();
   if (!cleanLink || cleanLink.includes('expo-development-client')) return null;
+  if (isAnimeWorldDeepLink(cleanLink)) return null;
 
   // 1. Support JSON payloads from QR codes
   if (cleanLink.startsWith('{') && cleanLink.endsWith('}')) {
@@ -210,6 +287,9 @@ export function isKuroSyncActionDeepLink(rawUrl: string): boolean {
   if (!trimmed || trimmed.includes('expo-development-client')) {
     return false;
   }
+  if (isAnimeWorldDeepLink(trimmed)) {
+    return false;
+  }
 
   if (parseKuroSyncDeepLink(trimmed) !== null) {
     return true;
@@ -265,6 +345,19 @@ export function resolveSystemDeepLinkPath({
     }
 
     if (isKuroSyncActionDeepLink(trimmed)) {
+      return initial ? '/' : null;
+    }
+
+    const animeWorldParsed = parseAnimeWorldDeepLink(trimmed);
+    if (animeWorldParsed) {
+      const encodedAnimeId = encodeURIComponent(animeWorldParsed.animeId);
+      if (animeWorldParsed.episodeToken) {
+        return `/anime/${encodedAnimeId}?autoPlayEpisode=${encodeURIComponent(animeWorldParsed.episodeToken)}`;
+      }
+      return `/anime/${encodedAnimeId}`;
+    }
+
+    if (isAnimeWorldDeepLink(trimmed)) {
       return initial ? '/' : null;
     }
 

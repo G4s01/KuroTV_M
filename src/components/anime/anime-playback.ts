@@ -14,6 +14,96 @@ export interface AnimePlayTarget {
   hasStartedWatching: boolean;
 }
 
+export interface DeepLinkEpisodeMatch {
+  episode: Episode;
+  matchedServerId?: string;
+}
+
+function extractEpisodeTokenFromReferer(referer?: string): string {
+  if (!referer) return '';
+  const cleaned = referer.split(/[?#]/)[0]?.replace(/\/+$/, '') || '';
+  if (!cleaned) return '';
+  const segments = cleaned.split('/').filter(Boolean);
+  const playIdx = segments.findIndex((s) => s.toLowerCase() === 'play');
+  if (playIdx !== -1) {
+    return playIdx + 2 < segments.length ? segments[playIdx + 2] : '';
+  }
+  return segments.length > 0 ? segments[segments.length - 1] : '';
+}
+
+/**
+ * Resolves a deep-link episode token (such as AnimeWorld's URL segment `HPKmX1`,
+ * `dataId`, `id`, or numeric/ep-N fallback) to a concrete Episode entry.
+ */
+export function findEpisodeByDeepLinkToken(
+  episodes: Episode[],
+  rawToken: string
+): DeepLinkEpisodeMatch | null {
+  const token = rawToken?.trim();
+  if (!token || !episodes || episodes.length === 0) {
+    return null;
+  }
+
+  // 1. Exact match on primary episode identifiers or primary referer URL segment
+  for (const ep of episodes) {
+    if (
+      ep.id === token ||
+      ep.dataId === token ||
+      extractEpisodeTokenFromReferer(ep.referer) === token
+    ) {
+      return { episode: ep };
+    }
+  }
+
+  // 2. Exact match inside any server entry
+  for (const ep of episodes) {
+    for (const srv of ep.servers || []) {
+      if (
+        srv.dataId === token ||
+        extractEpisodeTokenFromReferer(srv.referer) === token
+      ) {
+        return { episode: ep, matchedServerId: srv.id };
+      }
+    }
+  }
+
+  // 3. Case-insensitive fallback on identifiers and referer segments
+  const lowerToken = token.toLowerCase();
+  for (const ep of episodes) {
+    if (
+      ep.id?.toLowerCase() === lowerToken ||
+      ep.dataId?.toLowerCase() === lowerToken ||
+      extractEpisodeTokenFromReferer(ep.referer).toLowerCase() === lowerToken
+    ) {
+      return { episode: ep };
+    }
+  }
+  for (const ep of episodes) {
+    for (const srv of ep.servers || []) {
+      if (
+        srv.dataId?.toLowerCase() === lowerToken ||
+        extractEpisodeTokenFromReferer(srv.referer).toLowerCase() === lowerToken
+      ) {
+        return { episode: ep, matchedServerId: srv.id };
+      }
+    }
+  }
+
+  // 4. Numeric or ep-N fallback (e.g. /play/<slug>/1 or /play/<slug>/ep-12)
+  const numMatch = token.match(/^(?:ep[-_]?)?(\d+)$/i);
+  if (numMatch && numMatch[1]) {
+    const targetNum = parseInt(numMatch[1], 10);
+    if (Number.isFinite(targetNum) && targetNum > 0) {
+      const byNum = episodes.find((ep) => ep.number === targetNum);
+      if (byNum) {
+        return { episode: byNum };
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * Resolves the target episode and timeline position for the primary Play button
  * on the Anime Detail screen, prioritizing the most recently watched episode

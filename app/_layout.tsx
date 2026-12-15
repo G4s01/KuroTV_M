@@ -12,6 +12,7 @@ import { AppStorage, type NavBarMode } from '@/services/storage';
 import { UpdaterService, UpdateStore } from '@/services/updater';
 import {
   SyncManager,
+  isAnimeWorldDeepLink,
   parseKuroSyncDeepLink,
   isKuroSyncActionDeepLink,
   isMalAuthCallbackDeepLink,
@@ -200,6 +201,10 @@ function RootNavigation() {
         } catch {
           // Safe fallback
         }
+        return;
+      }
+
+      if (isAnimeWorldDeepLink(trimmedUrl)) {
         return;
       }
 

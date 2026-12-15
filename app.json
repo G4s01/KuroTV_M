@@ -12,13 +12,99 @@
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.kurotv.mobile",
-      "versionCode": 81,
+      "versionCode": 82,
       "adaptiveIcon": {
         "backgroundColor": "#000000",
         "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false,
       "allowBackup": false,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "category": [
+            "DEFAULT",
+            "BROWSABLE"
+          ],
+          "data": [
+            {
+              "scheme": "https"
+            },
+            {
+              "scheme": "http"
+            },
+            {
+              "host": "www.animeworld.so"
+            },
+            {
+              "host": "animeworld.so"
+            },
+            {
+              "host": "www.animeworld.ac"
+            },
+            {
+              "host": "animeworld.ac"
+            },
+            {
+              "host": "www.animeworld.tv"
+            },
+            {
+              "host": "animeworld.tv"
+            },
+            {
+              "host": "www.animeworld.in"
+            },
+            {
+              "host": "animeworld.in"
+            },
+            {
+              "host": "www.animeworld.cx"
+            },
+            {
+              "host": "animeworld.cx"
+            },
+            {
+              "host": "www.animeworld.it"
+            },
+            {
+              "host": "animeworld.it"
+            },
+            {
+              "host": "www.animeworld.io"
+            },
+            {
+              "host": "animeworld.io"
+            },
+            {
+              "host": "www.animeworld.to"
+            },
+            {
+              "host": "animeworld.to"
+            },
+            {
+              "host": "www.animeworld.cc"
+            },
+            {
+              "host": "animeworld.cc"
+            },
+            {
+              "host": "www.animeworld.me"
+            },
+            {
+              "host": "animeworld.me"
+            },
+            {
+              "host": "www.animeworld.biz"
+            },
+            {
+              "host": "animeworld.biz"
+            },
+            {
+              "pathPrefix": "/play/"
+            }
+          ]
+        }
+      ],
       "permissions": [
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",

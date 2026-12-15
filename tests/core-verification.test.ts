@@ -76,6 +76,7 @@ import {
   AnimeInfoTable,
   AnimeControlsBar,
   resolveAnimePlayTarget,
+  findEpisodeByDeepLinkToken,
 } from '../src/components/anime/index';
 import {
   HistorySlider,
@@ -106,6 +107,8 @@ import {
   SyncManager,
   DEFAULT_SYNC_SERVER_URL,
   KUROSYNC_GITHUB_REPO_URL,
+  isAnimeWorldDeepLink,
+  parseAnimeWorldDeepLink,
   parseKuroSyncDeepLink,
   isKuroSyncActionDeepLink,
   resolveSystemDeepLinkPath,
@@ -7052,6 +7055,153 @@ assert(settingsStylesLatestSrc.includes('minHeight: 44'), 'settings.styles.ts de
 assert(settingsStylesLatestSrc.includes('minWidth: 44'), 'settings.styles.ts deve garantire larghezza minima touch target >= 44dp');
 
 console.log('✓ Creazione Profili In-App, SYNC_DEVICE_ID & Accessi Web/Dispositivi verificati con successo.');
+
+// -----------------------------------------------------------------------------
+// 41. Deep-Link Web AnimeWorld (App Links, Dominio Agnostico & Avvio Diretto Player)
+// -----------------------------------------------------------------------------
+console.log('\n[41/41] Verifica Deep-Link Web AnimeWorld (Dominio Agnostico & Avvio Diretto Player)...');
+
+const sampleAwEpUrl = 'https://www.animeworld.ac/play/one-piece-subita.qzG-LE/HPKmX1';
+const sampleAwSeriesUrl = 'https://animeworld.so/play/one-piece-subita.qzG-LE/';
+const sampleAwFutureUrl = 'http://www.animeworld.xyz/play/frieren+ita.abc12/EpTok9?utm_source=tg#player';
+
+assert.strictEqual(isAnimeWorldDeepLink(sampleAwEpUrl), true, 'URL AnimeWorld episodio deve essere riconosciuto');
+assert.strictEqual(isAnimeWorldDeepLink(sampleAwSeriesUrl), true, 'URL AnimeWorld serie senza www deve essere riconosciuto');
+assert.strictEqual(isAnimeWorldDeepLink(sampleAwFutureUrl), true, 'URL AnimeWorld su TLD futuro deve essere riconosciuto');
+assert.strictEqual(isAnimeWorldDeepLink('https://myanimelist.net/anime/21'), false, 'Dominio esterno non AnimeWorld non deve corrispondere');
+assert.strictEqual(isAnimeWorldDeepLink('kurotv://anime/one-piece-subita.qzG-LE'), false, 'Custom scheme kurotv non deve essere classificato come URL web AnimeWorld');
+
+const parsedAwEp = parseAnimeWorldDeepLink(sampleAwEpUrl);
+assert(parsedAwEp !== null, 'parseAnimeWorldDeepLink deve estrarre slug ed episodio');
+assert.strictEqual(parsedAwEp.animeId, 'one-piece-subita.qzG-LE');
+assert.strictEqual(parsedAwEp.episodeToken, 'HPKmX1');
+assert.strictEqual(parsedAwEp.host, 'www.animeworld.ac');
+
+const parsedAwSeries = parseAnimeWorldDeepLink(sampleAwSeriesUrl);
+assert(parsedAwSeries !== null, 'parseAnimeWorldDeepLink deve estrarre slug serie anche senza episodio');
+assert.strictEqual(parsedAwSeries.animeId, 'one-piece-subita.qzG-LE');
+assert.strictEqual(parsedAwSeries.episodeToken, undefined);
+
+const parsedAwFuture = parseAnimeWorldDeepLink(sampleAwFutureUrl);
+assert(parsedAwFuture !== null, 'parseAnimeWorldDeepLink deve preservare + nel path e ignorare query/hash');
+assert.strictEqual(parsedAwFuture.animeId, 'frieren+ita.abc12');
+assert.strictEqual(parsedAwFuture.episodeToken, 'EpTok9');
+
+assert.strictEqual(parseAnimeWorldDeepLink('https://www.animeworld.ac/play/'), null, 'Path /play/ privo di slug deve restituire null');
+assert.strictEqual(parseAnimeWorldDeepLink('https://www.animeworld.ac/'), null, 'Homepage AnimeWorld senza /play/ deve restituire null');
+
+// Isolamento totale rispetto a KuroSync anche con parole chiave simili nei path/query
+const trickyAwUrl = 'https://www.animeworld.ac/play/pair-connect.xyz/token?server=9';
+assert.strictEqual(parseKuroSyncDeepLink(trickyAwUrl), null, 'URL AnimeWorld non deve mai essere interpretato come payload KuroSync');
+assert.strictEqual(isKuroSyncActionDeepLink(trickyAwUrl), false, 'URL AnimeWorld non deve mai attivare flussi azione KuroSync');
+
+// Routing Expo Router (+native-intent & resolveSystemDeepLinkPath)
+assert.strictEqual(
+  redirectSystemPath({ path: sampleAwEpUrl, initial: true }),
+  '/anime/one-piece-subita.qzG-LE?autoPlayEpisode=HPKmX1',
+  'Cold-start su link episodio AnimeWorld deve instradare su /anime/<slug>?autoPlayEpisode=<token>'
+);
+assert.strictEqual(
+  redirectSystemPath({ path: sampleAwEpUrl, initial: false }),
+  '/anime/one-piece-subita.qzG-LE?autoPlayEpisode=HPKmX1',
+  'Warm-start su link episodio AnimeWorld deve instradare su /anime/<slug>?autoPlayEpisode=<token>'
+);
+assert.strictEqual(
+  redirectSystemPath({ path: sampleAwSeriesUrl, initial: true }),
+  '/anime/one-piece-subita.qzG-LE',
+  'Link serie AnimeWorld senza episodio deve instradare su /anime/<slug>'
+);
+assert.strictEqual(
+  resolveSystemDeepLinkPath({ path: 'https://www.animeworld.ac/play/', initial: true }),
+  '/',
+  'Cold-start su /play/ vuoto deve ripiegare su / evitando +not-found'
+);
+assert.strictEqual(
+  resolveSystemDeepLinkPath({ path: 'https://www.animeworld.ac/play/', initial: false }),
+  null,
+  'Warm-start su /play/ vuoto deve restituire null preservando la schermata attiva'
+);
+
+// Matching episodio tramite token URL, dataId, server secondari, case-insensitive e numero
+const awEpisodesSample = [
+  {
+    id: '9001',
+    number: 1,
+    dataId: '9001',
+    referer: 'https://www.animeworld.so/play/one-piece-subita.qzG-LE/AbCdEf',
+    servers: [
+      { id: '9', name: 'AnimeWorld Server', dataId: '9001', referer: 'https://www.animeworld.so/play/one-piece-subita.qzG-LE/AbCdEf' },
+      { id: '6', name: 'Server 2', dataId: '6001', referer: 'https://www.animeworld.so/play/one-piece-subita.qzG-LE/Srv2Ep1' },
+    ],
+  },
+  {
+    id: '11220',
+    number: 1122,
+    dataId: '11220',
+    referer: 'https://www.animeworld.so/play/one-piece-subita.qzG-LE/HPKmX1',
+    servers: [
+      { id: '9', name: 'AnimeWorld Server', dataId: '11220', referer: 'https://www.animeworld.so/play/one-piece-subita.qzG-LE/HPKmX1' },
+    ],
+  },
+];
+
+const matchByReferer = findEpisodeByDeepLinkToken(awEpisodesSample, 'HPKmX1');
+assert.strictEqual(matchByReferer?.episode.number, 1122, 'Deve risolvere HPKmX1 dall\'ultimo segmento del referer anche se dataId differisce');
+
+const matchByDataId = findEpisodeByDeepLinkToken(awEpisodesSample, '9001');
+assert.strictEqual(matchByDataId?.episode.number, 1, 'Deve risolvere match esatto su dataId prima del fallback numerico');
+
+const matchBySecondaryServer = findEpisodeByDeepLinkToken(awEpisodesSample, 'Srv2Ep1');
+assert.strictEqual(matchBySecondaryServer?.episode.number, 1);
+assert.strictEqual(matchBySecondaryServer?.matchedServerId, '6', 'Deve individuare anche il server secondario corrispondente');
+
+const matchCaseInsensitive = findEpisodeByDeepLinkToken(awEpisodesSample, 'hpkmx1');
+assert.strictEqual(matchCaseInsensitive?.episode.number, 1122, 'Deve gestire match case-insensitive del token episodio');
+
+const matchNumericFallback = findEpisodeByDeepLinkToken(awEpisodesSample, 'ep-1');
+assert.strictEqual(matchNumericFallback?.episode.number, 1, 'Deve supportare fallback numerico ep-N');
+
+assert.strictEqual(findEpisodeByDeepLinkToken(awEpisodesSample, 'NON_ESISTE'), null, 'Token inesistente deve restituire null senza errori');
+
+// Verifiche statiche app.json, AndroidManifest.xml, _layout.tsx, anime/[id].tsx & player/[id].tsx
+const appJsonParsed = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'app.json'), 'utf-8'));
+const awIntentFilter = (appJsonParsed.expo?.android?.intentFilters || []).find((f: any) =>
+  Array.isArray(f?.data) && f.data.some((d: any) => d?.host === 'www.animeworld.ac')
+);
+assert(awIntentFilter, 'app.json deve definire intentFilters per i domini AnimeWorld');
+assert(!awIntentFilter.autoVerify, 'intentFilters AnimeWorld non deve impostare autoVerify senza assetlinks sul server terzo');
+assert(
+  awIntentFilter.data.some((d: any) => d?.pathPrefix === '/play/'),
+  'intentFilters AnimeWorld deve filtrare il prefisso /play/'
+);
+assert(
+  awIntentFilter.data.some((d: any) => d?.host === 'www.animeworld.so') &&
+  awIntentFilter.data.some((d: any) => d?.host === 'www.animeworld.tv'),
+  'intentFilters AnimeWorld deve coprire i TLD candidati principali (.so, .ac, .tv)'
+);
+
+const manifestXmlSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'android/app/src/main/AndroidManifest.xml'),
+  'utf-8'
+);
+assert(manifestXmlSrc.includes('<data android:scheme="kurotv"/>'), 'AndroidManifest.xml deve preservare lo scheme kurotv');
+assert(manifestXmlSrc.includes('<data android:scheme="kurosync"/>'), 'AndroidManifest.xml deve preservare lo scheme kurosync');
+assert(manifestXmlSrc.includes('<data android:host="www.animeworld.ac"/>'), 'AndroidManifest.xml deve registrare www.animeworld.ac');
+assert(manifestXmlSrc.includes('<data android:pathPrefix="/play/"/>'), 'AndroidManifest.xml deve includere pathPrefix /play/');
+
+assert(rootLayoutDeepLinkSrc.includes('isAnimeWorldDeepLink'), 'app/_layout.tsx deve escludere i link AnimeWorld dal parsing KuroSync');
+
+const animeDetailDeepLinkSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/anime/[id].tsx'), 'utf-8');
+assert(animeDetailDeepLinkSrc.includes('autoPlayEpisode'), 'app/anime/[id].tsx deve leggere autoPlayEpisode');
+assert(animeDetailDeepLinkSrc.includes('findEpisodeByDeepLinkToken'), 'app/anime/[id].tsx deve risolvere l\'episodio tramite findEpisodeByDeepLinkToken');
+assert(animeDetailDeepLinkSrc.includes('isPlaceholderData'), 'app/anime/[id].tsx deve attendere i dati reali prima di avviare il player');
+assert(animeDetailDeepLinkSrc.includes('autoPlayEpisode: undefined'), 'app/anime/[id].tsx deve ripulire autoPlayEpisode al lancio del player');
+
+const playerBlurSafeSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/player/[id].tsx'), 'utf-8');
+assert(playerBlurSafeSrc.includes('wasBlurredRef'), 'app/player/[id].tsx deve gestire blur/ripristino focus in caso di deep-link a player aperto');
+assert(playerBlurSafeSrc.includes('ownOrientationRef'), 'app/player/[id].tsx deve tracciare ownOrientationRef per ripristinare l\'orientamento corretto');
+
+console.log('✓ Deep-Link Web AnimeWorld (App Links, Dominio Agnostico & Avvio Diretto Player) verificato con successo.');
 
 // -----------------------------------------------------------------------------
 // Fine Test

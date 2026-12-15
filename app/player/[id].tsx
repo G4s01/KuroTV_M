@@ -758,11 +758,24 @@ export default function VideoPlayerScreen() {
     };
   }, [player, syncPlayerStateFromNative, enforcePlayerImmersiveBars]);
 
+  const wasBlurredRef = React.useRef(false);
+  const ownOrientationRef = React.useRef<'landscape' | 'portrait'>('landscape');
+
   // Ensure player-only window brightness & immersive system bars are active while player is focused/mounted
   useFocusEffect(
     React.useCallback(() => {
       aniSkipSettingsRef.current = AppStorage.getAniSkipSettings();
       tapDelayMsRef.current = AppStorage.getPlayerTapDelayMs();
+      if (wasBlurredRef.current) {
+        wasBlurredRef.current = false;
+        const restoreOrient = ownOrientationRef.current || 'landscape';
+        lastPlayerOrientation = restoreOrient;
+        ScreenOrientation.lockAsync(
+          restoreOrient === 'portrait'
+            ? ScreenOrientation.OrientationLock.PORTRAIT_UP
+            : ScreenOrientation.OrientationLock.LANDSCAPE
+        ).catch(() => {});
+      }
       enforcePlayerImmersiveBars();
       if (Platform.OS === 'android' && KuroDeviceControls) {
         if (screenBrightnessRef.current >= 0) {
@@ -773,15 +786,36 @@ export default function VideoPlayerScreen() {
       }
       return () => {
         if (
-          Platform.OS === 'android' &&
-          KuroDeviceControls &&
           !hasNavigatedRef.current &&
           !isNavigatingToEpisode
         ) {
-          KuroDeviceControls.restoreSystemBrightness();
+          if (Platform.OS === 'android' && KuroDeviceControls) {
+            KuroDeviceControls.restoreSystemBrightness();
+          }
+          if (!isInPiPRef.current) {
+            wasBlurredRef.current = true;
+            userWantsPlaybackRef.current = false;
+            player.pause();
+            player.showNowPlayingNotification = false;
+            if (currentAnimeIdRef.current && currentEpisodeIdRef.current) {
+              saveProgressRef.current(currentTimeRef.current, durationRef.current);
+            }
+            const { width: curW, height: curH } = Dimensions.get('window');
+            const isTabletDevice = Math.min(curW, curH) >= 600;
+            if (isTabletDevice) {
+              ScreenOrientation.unlockAsync().catch(() => {});
+            } else {
+              ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+            }
+            if (Platform.OS === 'android') {
+              const mode = AppStorage.getNavBarMode();
+              KuroDeviceControls?.setImmersiveMode?.(false, mode === 'auto-hide');
+              NavigationBar.setVisibilityAsync(mode === 'auto-hide' ? 'hidden' : 'visible').catch(() => {});
+            }
+          }
         }
       };
-    }, [enforcePlayerImmersiveBars])
+    }, [enforcePlayerImmersiveBars, player])
   );
 
   // Live sync player tap delay & AniSkip settings if updated while mounted (e.g. KuroSync pull)
@@ -826,13 +860,16 @@ export default function VideoPlayerScreen() {
     let lockPromise: Promise<void>;
     if (targetOrientation === 'portrait') {
       lastPlayerOrientation = 'portrait';
+      ownOrientationRef.current = 'portrait';
       lockPromise = ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
     } else if (targetOrientation === 'landscape') {
       lastPlayerOrientation = 'landscape';
+      ownOrientationRef.current = 'landscape';
       lockPromise = ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
     } else {
       // 1. Immediately request landscape fullscreen on fresh open from outside
       lastPlayerOrientation = 'landscape';
+      ownOrientationRef.current = 'landscape';
       lockPromise = ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
     }
 
@@ -896,9 +933,11 @@ export default function VideoPlayerScreen() {
     try {
       if (isLandscape) {
         lastPlayerOrientation = 'portrait';
+        ownOrientationRef.current = 'portrait';
         await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
       } else {
         lastPlayerOrientation = 'landscape';
+        ownOrientationRef.current = 'landscape';
         await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
       }
       enforcePlayerImmersiveBars();
@@ -1086,9 +1125,11 @@ export default function VideoPlayerScreen() {
     const targetOrientation = params.orientation || lastPlayerOrientation;
     if (targetOrientation === 'portrait') {
       lastPlayerOrientation = 'portrait';
+      ownOrientationRef.current = 'portrait';
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     } else if (targetOrientation === 'landscape') {
       lastPlayerOrientation = 'landscape';
+      ownOrientationRef.current = 'landscape';
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
     }
 
