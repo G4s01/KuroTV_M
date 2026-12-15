@@ -10,6 +10,7 @@ import { scraperConfig } from '@/services/scraper/config';
 import {
   SettingsHeader,
   SourceSettingsCard,
+  DefaultLinksSettingsCard,
   QUICK_DOMAINS,
   settingsStyles as styles,
 } from '@/components/settings';
@@ -146,7 +147,7 @@ export default function SourceSettingsScreen() {
     <View style={[styles.root, { paddingTop: insets.top, backgroundColor: theme.colors.background }]}>
       <SettingsHeader
         title="SORGENTE"
-        subtitle="CONFIGURAZIONE DOMINIO ANIMEWORLD E TEST CONNESSIONE"
+        subtitle="CONFIGURAZIONE DOMINIO ANIMEWORLD E COLLEGAMENTI PREDEFINITI"
       />
 
       <ScrollView
@@ -166,6 +167,8 @@ export default function SourceSettingsScreen() {
           sourceNotice={sourceNotice}
           theme={theme}
         />
+
+        <DefaultLinksSettingsCard theme={theme} />
       </ScrollView>
     </View>
   );

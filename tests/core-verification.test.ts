@@ -7201,6 +7201,53 @@ const playerBlurSafeSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/playe
 assert(playerBlurSafeSrc.includes('wasBlurredRef'), 'app/player/[id].tsx deve gestire blur/ripristino focus in caso di deep-link a player aperto');
 assert(playerBlurSafeSrc.includes('ownOrientationRef'), 'app/player/[id].tsx deve tracciare ownOrientationRef per ripristinare l\'orientamento corretto');
 
+// Verifiche Share Target (ACTION_SEND text/plain) & Impostazioni Collegamenti Predefiniti
+const sendIntentFilter = (appJsonParsed.expo?.android?.intentFilters || []).find(
+  (f: any) =>
+    f?.action === 'SEND' &&
+    Array.isArray(f?.data) &&
+    f.data.some((d: any) => d?.mimeType === 'text/plain')
+);
+assert(sendIntentFilter, 'app.json deve registrare intentFilter ACTION_SEND per text/plain (Condividi → KuroTV)');
+assert(manifestXmlSrc.includes('<action android:name="android.intent.action.SEND"/>'), 'AndroidManifest.xml deve registrare ACTION_SEND');
+assert(manifestXmlSrc.includes('<data android:mimeType="text/plain"/>'), 'AndroidManifest.xml deve accettare mimeType text/plain per ACTION_SEND');
+
+for (const [label, src] of [
+  ['android MainActivity.kt', mainActivitySrc],
+  ['scripts/patches/MainActivity.kt', mainActivityPatchSrc],
+  ['plugins/withAndroidBackPress.js', backPluginSrc],
+]) {
+  assert(src.includes('normalizeIncomingShareIntent'), `${label} deve normalizzare gli intent ACTION_SEND in ACTION_VIEW`);
+  assert(src.includes('Intent.ACTION_SEND'), `${label} deve gestire Intent.ACTION_SEND`);
+  assert(src.includes('Intent.EXTRA_TEXT'), `${label} deve leggere Intent.EXTRA_TEXT`);
+}
+
+assert.strictEqual(
+  resolveSystemDeepLinkPath({ path: 'https://example.com/non-supported', initial: true }),
+  '/',
+  'Cold-start su link condiviso non supportato deve aprire Home senza finire in +not-found'
+);
+assert.strictEqual(
+  resolveSystemDeepLinkPath({ path: 'https://example.com/non-supported', initial: false }),
+  null,
+  'Warm-start su link condiviso non supportato deve preservare la schermata attiva'
+);
+
+const defaultLinksCardSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/settings/DefaultLinksSettingsCard.tsx'),
+  'utf-8'
+);
+assert(defaultLinksCardSrc.includes('APP_OPEN_BY_DEFAULT_SETTINGS'), 'DefaultLinksSettingsCard deve aprire APP_OPEN_BY_DEFAULT_SETTINGS su Android 12+');
+assert(defaultLinksCardSrc.includes('APPLICATION_DETAILS_SETTINGS'), 'DefaultLinksSettingsCard deve offrire fallback APPLICATION_DETAILS_SETTINGS');
+assert(defaultLinksCardSrc.includes('APRI COLLEGAMENTI PREDEFINITI'), 'DefaultLinksSettingsCard deve esporre il pulsante APRI COLLEGAMENTI PREDEFINITI');
+assert(defaultLinksCardSrc.includes('minHeight: 44'), 'DefaultLinksSettingsCard deve rispettare touch target >= 44dp');
+
+const sourceSettingsRouteSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'app/settings/source.tsx'),
+  'utf-8'
+);
+assert(sourceSettingsRouteSrc.includes('<DefaultLinksSettingsCard'), 'app/settings/source.tsx deve integrare DefaultLinksSettingsCard');
+
 console.log('✓ Deep-Link Web AnimeWorld (App Links, Dominio Agnostico & Avvio Diretto Player) verificato con successo.');
 
 // -----------------------------------------------------------------------------

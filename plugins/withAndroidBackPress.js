@@ -1,10 +1,51 @@
 const { withMainActivity } = require('expo/config-plugins');
 
-function ensureOnNewIntentForwarding(contents) {
-  if (contents.includes('override fun onNewIntent(')) {
-    return contents;
+function ensureShareIntentNormalization(contents) {
+  if (!contents.includes('import android.net.Uri')) {
+    contents = contents.replace(
+      'import android.os.Bundle',
+      'import android.net.Uri\nimport android.os.Bundle'
+    );
   }
 
+  if (!contents.includes('fun normalizeIncomingShareIntent(')) {
+    const normalizeMethod = `  private fun normalizeIncomingShareIntent(incomingIntent: Intent?) {
+    if (incomingIntent == null) return
+    if (
+      incomingIntent.action == Intent.ACTION_SEND &&
+      incomingIntent.type?.startsWith("text/", ignoreCase = true) == true
+    ) {
+      val sharedText = incomingIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+      if (!sharedText.isNullOrEmpty()) {
+        val match = Regex("""(?:https?|kurotv|kurosync)://[^\\s<>"']+""", RegexOption.IGNORE_CASE)
+          .find(sharedText)
+        val extractedUrl = match?.value?.trimEnd('.', ',', ';', ':', '!', '?', ')', ']')
+        if (!extractedUrl.isNullOrEmpty()) {
+          incomingIntent.action = Intent.ACTION_VIEW
+          incomingIntent.data = Uri.parse(extractedUrl)
+        }
+      }
+    }
+  }
+
+`;
+    contents = contents.replace(
+      '  override fun onCreate(savedInstanceState: Bundle?) {',
+      normalizeMethod + '  override fun onCreate(savedInstanceState: Bundle?) {'
+    );
+  }
+
+  if (!contents.includes('normalizeIncomingShareIntent(intent)')) {
+    contents = contents.replace(
+      '  override fun onCreate(savedInstanceState: Bundle?) {',
+      '  override fun onCreate(savedInstanceState: Bundle?) {\n    normalizeIncomingShareIntent(intent)'
+    );
+  }
+
+  return contents;
+}
+
+function ensureOnNewIntentForwarding(contents) {
   if (!contents.includes('import android.content.Intent')) {
     contents = contents.replace(
       'import android.os.Bundle',
@@ -12,13 +53,26 @@ function ensureOnNewIntentForwarding(contents) {
     );
   }
 
+  contents = ensureShareIntentNormalization(contents);
+
   const onNewIntentCode = `
   override fun onNewIntent(intent: Intent) {
-    // Keep activity.intent up-to-date so Linking.getInitialURL() sees deep-link intents
+    // Keep activity.intent up-to-date so Linking.getInitialURL() sees deep-link and share intents
     // even if received before React finishes mounting on singleTask launchMode.
+    normalizeIncomingShareIntent(intent)
     setIntent(intent)
     super.onNewIntent(intent)
   }`;
+
+  if (contents.includes('override fun onNewIntent(')) {
+    if (!contents.includes('normalizeIncomingShareIntent(intent)\n    setIntent(intent)')) {
+      contents = contents.replace(
+        /\n?\s*override fun onNewIntent\(intent:\s*Intent\)\s*\{[\s\S]*?\n\s*\}/,
+        onNewIntentCode
+      );
+    }
+    return contents;
+  }
 
   const lastBraceIndex = contents.lastIndexOf('}');
   if (lastBraceIndex !== -1) {

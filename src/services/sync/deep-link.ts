@@ -361,6 +361,10 @@ export function resolveSystemDeepLinkPath({
       return initial ? '/' : null;
     }
 
+    if (/^https?:\/\//i.test(trimmed)) {
+      return initial ? '/' : null;
+    }
+
     return normalizeUrlForRouteExtraction(trimmed);
   } catch {
     return initial ? '/' : null;

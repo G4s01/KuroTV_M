@@ -3,6 +3,7 @@ export * from './SettingsCategoryRow';
 export * from './SettingsHeader';
 export * from './ThemeSettingsCard';
 export * from './SourceSettingsCard';
+export * from './DefaultLinksSettingsCard';
 export * from './DownloadSettingsCard';
 export * from './BatterySettingsCard';
 export * from './SyncSettingsCard';

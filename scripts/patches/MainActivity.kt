@@ -2,6 +2,7 @@ package com.kurotv.mobile
 import expo.modules.splashscreen.SplashScreenManager
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.OnBackPressedCallback
@@ -28,7 +29,27 @@ class MainActivity : ReactActivity() {
     }
   }
 
+  private fun normalizeIncomingShareIntent(incomingIntent: Intent?) {
+    if (incomingIntent == null) return
+    if (
+      incomingIntent.action == Intent.ACTION_SEND &&
+      incomingIntent.type?.startsWith("text/", ignoreCase = true) == true
+    ) {
+      val sharedText = incomingIntent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+      if (!sharedText.isNullOrEmpty()) {
+        val match = Regex("""(?:https?|kurotv|kurosync)://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+          .find(sharedText)
+        val extractedUrl = match?.value?.trimEnd('.', ',', ';', ':', '!', '?', ')', ']')
+        if (!extractedUrl.isNullOrEmpty()) {
+          incomingIntent.action = Intent.ACTION_VIEW
+          incomingIntent.data = Uri.parse(extractedUrl)
+        }
+      }
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
+    normalizeIncomingShareIntent(intent)
     // Set the theme to AppTheme BEFORE onCreate to support
     // coloring the background, status bar, and navigation bar.
     // This is required for expo-splash-screen.
@@ -97,8 +118,9 @@ class MainActivity : ReactActivity() {
   }
 
   override fun onNewIntent(intent: Intent) {
-    // Keep activity.intent up-to-date so Linking.getInitialURL() sees deep-link intents
+    // Keep activity.intent up-to-date so Linking.getInitialURL() sees deep-link and share intents
     // even if received before React finishes mounting on singleTask launchMode.
+    normalizeIncomingShareIntent(intent)
     setIntent(intent)
     super.onNewIntent(intent)
   }
