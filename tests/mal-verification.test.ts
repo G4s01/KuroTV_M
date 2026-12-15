@@ -97,7 +97,9 @@ function resetMalTestEnvironment(): void {
   }
   AppStorage.remove(StorageKeys.MAL_ID_MAP);
 
+  AppStorage.remove(StorageKeys.CONTINUE_WATCHING);
   AppStorage.clearWatchHistory();
+  AppStorage.clearKnownTombstones();
   AppStorage.setObject(StorageKeys.FAVORITES, []);
   AppStorage.remove(StorageKeys.SYNC_PENDING_MUTATIONS);
   AppStorage.remove(StorageKeys.SYNC_PENDING_DELETIONS);

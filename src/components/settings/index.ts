@@ -8,6 +8,7 @@ export * from './DownloadSettingsCard';
 export * from './BatterySettingsCard';
 export * from './SyncSettingsCard';
 export * from './SyncDevicesCard';
+export * from './sync-devices-utils';
 export * from './SyncConnectModal';
 export * from './AuthorizeTvModal';
 export * from './SyncProfileModal';

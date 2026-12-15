@@ -167,7 +167,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <Text style={[styles.syncRowLabel, { color: theme.colors.textMuted }]}>PROFILO</Text>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>
               <Text
                 style={[styles.syncRowValue, { color: theme.colors.primary, flexShrink: 1 }]}
                 numberOfLines={1}
@@ -214,7 +214,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
             </Text>
           </View>
 
-          {/* Dedicated Web Sessions & Devices Screen Entry */}
+          {/* Dedicated Devices & Access Management Entry */}
           <Pressable
             style={({ pressed }) => [
               styles.syncNavRow,
@@ -228,35 +228,19 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
               router.push('/settings/devices' as any);
             }}
             accessibilityRole="button"
-            accessibilityLabel="ACCESSI WEB E DISPOSITIVI"
+            accessibilityLabel="GESTIONE ACCESSI"
           >
             <View style={styles.syncNavRowLeft}>
               <Ionicons name="shield-checkmark-outline" size={18} color={theme.colors.primary} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={[styles.syncNavRowTitle, { color: theme.colors.text }]}>
-                  ACCESSI WEB & DISPOSITIVI
-                </Text>
-                <Text style={[styles.syncNavRowSubtitle, { color: theme.colors.textMuted }]}>
-                  GESTISCI SESSIONI WEB, TV E TELEFONI
-                </Text>
-              </View>
-            </View>
-            <View style={styles.categoryRight}>
-              <View
-                style={[
-                  styles.categoryBadge,
-                  {
-                    backgroundColor: `${theme.colors.primary}18`,
-                    borderColor: `${theme.colors.primary}44`,
-                  },
-                ]}
+              <Text
+                style={[styles.syncNavRowTitle, { color: theme.colors.text }]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
               >
-                <Text style={[styles.categoryBadgeText, { color: theme.colors.primary }]}>
-                  SESSIONI
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={18} color={theme.colors.textMuted} />
+                GESTIONE ACCESSI
+              </Text>
             </View>
+            <Ionicons name="chevron-forward" size={18} color={theme.colors.textMuted} />
           </Pressable>
 
           {/* Feedback or error notice */}

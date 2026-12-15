@@ -41,7 +41,10 @@ export default function SyncDevicesScreen() {
   const handlePullToRefresh = useCallback(() => {
     setIsRefreshing(true);
     setRefreshSignal((prev) => prev + 1);
-    setTimeout(() => setIsRefreshing(false), 350);
+  }, []);
+
+  const handleRefreshComplete = useCallback(() => {
+    setIsRefreshing(false);
   }, []);
 
   const handleDisconnected = useCallback(() => {
@@ -51,8 +54,8 @@ export default function SyncDevicesScreen() {
   return (
     <View style={[styles.root, { paddingTop: insets.top, backgroundColor: theme.colors.background }]}>
       <SettingsHeader
-        title="ACCESSI WEB & DISPOSITIVI"
-        subtitle="SESSIONI CONSOLE WEB, ANDROID TV E DISPOSITIVI COLLEGATI"
+        title="GESTIONE ACCESSI"
+        subtitle="DISPOSITIVI E SESSIONI PER PROFILO"
         onBack={handleBack}
       />
 
@@ -76,6 +79,7 @@ export default function SyncDevicesScreen() {
         <SyncDevicesCard
           theme={theme}
           refreshSignal={refreshSignal}
+          onRefreshComplete={handleRefreshComplete}
           onDisconnected={handleDisconnected}
         />
       </ScrollView>

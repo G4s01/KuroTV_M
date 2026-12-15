@@ -317,14 +317,29 @@ function removeWatchHistoryTargets(targets: WatchHistoryDeleteTarget[]): {
   let modified = false;
   let removedCount = 0;
 
+  // Continue Watching is independent from Watch History: never delete or downgrade
+  // Continue Watching entries, and protect progress for active Continue Watching episodes.
+  const activeContinueKeys = new Set(
+    AppStorage.getContinueWatching().map((c) => `${c.animeId}:${c.episodeNumber}`)
+  );
+  const deletionsToRecord: Array<{ type: string; key: string }> = [];
+  const matchedEpisodeTargets: Array<{ animeId: string; episodeNumber: number }> = [];
+
   // 1. Remove matching entries from watch history in a single pass
   const rawHistory = AppStorage.getObject<WatchHistoryItem[]>(StorageKeys.WATCH_HISTORY);
   if (Array.isArray(rawHistory)) {
     const filtered = rawHistory.filter((item) => {
       const isTarget = validTargets.some((target) => matchesHistoryTarget(item, target));
       if (isTarget) {
-        AppStorage.recordSyncDeletion('watch_history', `${item.animeId}:${item.episodeNumber}`);
-        AppStorage.recordSyncDeletion('watch_progress', `${item.animeId}:${item.episodeNumber}`);
+        const epKey = `${item.animeId}:${item.episodeNumber}`;
+        deletionsToRecord.push({ type: 'watch_history', key: epKey });
+        if (!activeContinueKeys.has(epKey)) {
+          deletionsToRecord.push({ type: 'watch_progress', key: epKey });
+          matchedEpisodeTargets.push({
+            animeId: item.animeId,
+            episodeNumber: item.episodeNumber,
+          });
+        }
       }
       return !isTarget;
     });
@@ -335,16 +350,26 @@ function removeWatchHistoryTargets(targets: WatchHistoryDeleteTarget[]): {
     }
   }
 
-  // 2. Remove episode progress key(s)
+  // 2. Remove episode progress key(s) unless protected by active Continue Watching
   const wildcardAnimeIds = new Set<string>();
+  for (const matched of matchedEpisodeTargets) {
+    const progressKey = `${StorageKeys.WATCH_PROGRESS_PREFIX}${matched.animeId}.${matched.episodeNumber}`;
+    if (storage.contains(progressKey)) {
+      storage.remove(progressKey);
+      modified = true;
+    }
+  }
   for (const target of validTargets) {
     if (target.episodeNumber !== undefined) {
-      AppStorage.recordSyncDeletion('watch_progress', `${target.animeId}:${target.episodeNumber}`);
-      AppStorage.recordSyncDeletion('watch_history', `${target.animeId}:${target.episodeNumber}`);
-      const progressKey = `${StorageKeys.WATCH_PROGRESS_PREFIX}${target.animeId}.${target.episodeNumber}`;
-      if (storage.contains(progressKey)) {
-        storage.remove(progressKey);
-        modified = true;
+      const epKey = `${target.animeId}:${target.episodeNumber}`;
+      deletionsToRecord.push({ type: 'watch_history', key: epKey });
+      if (!activeContinueKeys.has(epKey)) {
+        deletionsToRecord.push({ type: 'watch_progress', key: epKey });
+        const progressKey = `${StorageKeys.WATCH_PROGRESS_PREFIX}${target.animeId}.${target.episodeNumber}`;
+        if (storage.contains(progressKey)) {
+          storage.remove(progressKey);
+          modified = true;
+        }
       }
     } else if (!target.episodeId) {
       wildcardAnimeIds.add(target.animeId);
@@ -353,75 +378,37 @@ function removeWatchHistoryTargets(targets: WatchHistoryDeleteTarget[]): {
 
   if (wildcardAnimeIds.size > 0) {
     const allKeys = storage.getAllKeys();
-    const wildcardDeletions: Array<{ type: string; key: string }> = [];
     for (const k of allKeys) {
       if (!k.startsWith(StorageKeys.WATCH_PROGRESS_PREFIX)) continue;
-      for (const animeId of wildcardAnimeIds) {
-        const prefix = `${StorageKeys.WATCH_PROGRESS_PREFIX}${animeId}.`;
-        if (k.startsWith(prefix)) {
-          const epNumStr = k.slice(prefix.length);
-          if (epNumStr) {
-            wildcardDeletions.push({
-              type: 'watch_progress',
-              key: `${animeId}:${epNumStr}`,
-            });
-            wildcardDeletions.push({
-              type: 'watch_history',
-              key: `${animeId}:${epNumStr}`,
-            });
-          }
-          storage.remove(k);
-          modified = true;
-          break;
-        }
+      const progItem = AppStorage.getObject<WatchProgressItem>(k);
+      const matchedAnimeId = progItem?.animeId
+        ? wildcardAnimeIds.has(progItem.animeId)
+          ? progItem.animeId
+          : undefined
+        : Array.from(wildcardAnimeIds).find((id) =>
+            k.startsWith(`${StorageKeys.WATCH_PROGRESS_PREFIX}${id}.`)
+          );
+      if (!matchedAnimeId) continue;
+
+      const epNumStr =
+        progItem?.episodeNumber !== undefined
+          ? String(progItem.episodeNumber)
+          : k.slice(`${StorageKeys.WATCH_PROGRESS_PREFIX}${matchedAnimeId}.`.length);
+      const epKey = `${matchedAnimeId}:${epNumStr}`;
+      if (activeContinueKeys.has(epKey)) {
+        continue;
       }
-    }
-    if (wildcardDeletions.length > 0) {
-      AppStorage.recordSyncDeletions(wildcardDeletions);
+      if (epNumStr) {
+        deletionsToRecord.push({ type: 'watch_progress', key: epKey });
+        deletionsToRecord.push({ type: 'watch_history', key: epKey });
+      }
+      storage.remove(k);
+      modified = true;
     }
   }
 
-  // 3. Update or remove affected continue watching entries
-  const continueList = AppStorage.getContinueWatching();
-  if (continueList.length > 0) {
-    let continueModified = false;
-    let remainingHistoryCache: WatchHistoryItem[] | null = null;
-    const updatedContinue: ContinueWatchingItem[] = [];
-
-    for (const entry of continueList) {
-      const isAffected = validTargets.some((target) => matchesHistoryTarget(entry, target));
-      if (!isAffected) {
-        updatedContinue.push(entry);
-        continue;
-      }
-
-      continueModified = true;
-      if (remainingHistoryCache === null) {
-        remainingHistoryCache = AppStorage.getWatchHistory();
-      }
-      const latest = remainingHistoryCache.find((h) => h.animeId === entry.animeId);
-      if (latest) {
-        updatedContinue.push({
-          ...entry,
-          episodeId: latest.episodeId,
-          episodeNumber: latest.episodeNumber,
-          position: latest.position,
-          duration: latest.duration,
-          percentage: latest.progressPercent,
-          updatedAt: latest.updatedAt,
-          dataId: latest.dataId,
-          serverId: latest.serverId,
-          isCaughtUp: false,
-        });
-      } else {
-        AppStorage.recordSyncDeletion('continue_watching', entry.animeId);
-      }
-    }
-
-    if (continueModified) {
-      AppStorage.setObject(StorageKeys.CONTINUE_WATCHING, updatedContinue);
-      modified = true;
-    }
+  if (deletionsToRecord.length > 0) {
+    AppStorage.recordSyncDeletions(deletionsToRecord);
   }
 
   if (modified) {
@@ -1015,13 +1002,13 @@ export const AppStorage = {
         ? customRetentionDays
         : AppStorage.getHistoryRetentionDays();
 
-    // 0 means keep forever (no auto-deletion)
+    // 0 means keep forever (no auto-deletion), -1 disables history logging/display only
     if (retentionDays <= 0) return 0;
 
     const cutoffTime = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
     let removedCount = 0;
 
-    // 1. Clean watch history
+    // Clean watch history only; Continue Watching and active playback progress remain independent
     const history = AppStorage.getObject<WatchHistoryItem[]>(StorageKeys.WATCH_HISTORY);
     if (Array.isArray(history)) {
       const validHistory = history.filter((item) => {
@@ -1031,30 +1018,6 @@ export const AppStorage = {
       if (validHistory.length !== history.length) {
         removedCount += history.length - validHistory.length;
         AppStorage.setObject(StorageKeys.WATCH_HISTORY, validHistory);
-      }
-    }
-
-    // 2. Clean continue watching
-    const continueList = AppStorage.getObject<ContinueWatchingItem[]>(StorageKeys.CONTINUE_WATCHING);
-    if (Array.isArray(continueList)) {
-      const validContinue = continueList.filter((item) => {
-        const itemTime = item.updatedAt || 0;
-        return itemTime >= cutoffTime;
-      });
-      if (validContinue.length !== continueList.length) {
-        AppStorage.setObject(StorageKeys.CONTINUE_WATCHING, validContinue);
-      }
-    }
-
-    // 3. Clean episode-level progress
-    const allKeys = storage.getAllKeys();
-    for (const key of allKeys) {
-      if (key.startsWith(StorageKeys.WATCH_PROGRESS_PREFIX)) {
-        const item = AppStorage.getObject<WatchProgressItem>(key);
-        if (item && item.updatedAt && item.updatedAt < cutoffTime) {
-          storage.remove(key);
-          removedCount++;
-        }
       }
     }
 
@@ -1128,16 +1091,8 @@ export const AppStorage = {
   },
 
   getContinueWatching: (): ContinueWatchingItem[] => {
-    const retentionDays = AppStorage.getHistoryRetentionDays();
-    if (retentionDays === -1) return [];
     const saved = AppStorage.getObject<unknown>(StorageKeys.CONTINUE_WATCHING);
-    const cutoffTime = retentionDays > 0 ? Date.now() - retentionDays * 24 * 60 * 60 * 1000 : 0;
-    if (Array.isArray(saved)) {
-      return retentionDays > 0
-        ? (saved as ContinueWatchingItem[]).filter((item) => (item.updatedAt || 0) >= cutoffTime)
-        : (saved as ContinueWatchingItem[]);
-    }
-    return [];
+    return Array.isArray(saved) ? (saved as ContinueWatchingItem[]) : [];
   },
 
   removeContinueWatching: (animeId: string): void => {
@@ -1205,22 +1160,14 @@ export const AppStorage = {
 
   getWatchProgress: (animeId: string, episodeNumber: number): WatchProgressItem | undefined => {
     if (!animeId) return undefined;
-    const retentionDays = AppStorage.getHistoryRetentionDays();
-    if (retentionDays === -1) return undefined;
 
     const progressKey = `${StorageKeys.WATCH_PROGRESS_PREFIX}${animeId}.${episodeNumber}`;
     const direct = AppStorage.getObject<WatchProgressItem>(progressKey);
     if (direct) {
-      if (retentionDays > 0) {
-        const cutoffTime = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-        if ((direct.updatedAt || 0) < cutoffTime) {
-          return undefined;
-        }
-      }
       return direct;
     }
 
-    // Fallback to searching watch history
+    // Fallback to searching watch history (already respects history retention / OFF state)
     const history = AppStorage.getWatchHistory();
     const match = history.find(
       (h) => h.animeId === animeId && h.episodeNumber === episodeNumber,
@@ -1280,7 +1227,7 @@ export const AppStorage = {
         currentTime: continueItem.position,
         duration: continueItem.duration,
         percentage: continueItem.percentage,
-        isCompleted: continueItem.percentage >= 90,
+        isCompleted: Boolean(continueItem.percentage >= 90 || continueItem.isCaughtUp),
         updatedAt: continueItem.updatedAt,
         dataId: continueItem.dataId,
         serverId: continueItem.serverId,
@@ -1308,11 +1255,7 @@ export const AppStorage = {
 
   saveWatchProgress: (payload: SaveProgressPayload): WatchProgressItem | null => {
     if (!payload?.animeId) return null;
-    const retentionDays = AppStorage.getHistoryRetentionDays();
-    if (retentionDays === -1) {
-      // History is completely disabled
-      return null;
-    }
+    const historyEnabled = AppStorage.isHistoryEnabled();
 
     const currentTime = Math.max(0, payload.currentTime ?? payload.position ?? 0);
     const duration = Math.max(0, payload.duration || 0);
@@ -1346,7 +1289,7 @@ export const AppStorage = {
       serverId,
     };
 
-    // 1. Save specific episode progress
+    // 1. Save specific episode progress (independent of Watch History toggle)
     const progressKey = `${StorageKeys.WATCH_PROGRESS_PREFIX}${payload.animeId}.${payload.episodeNumber}`;
     AppStorage.setObject(progressKey, progressItem);
 
@@ -1359,30 +1302,33 @@ export const AppStorage = {
       AppStorage.recordMalWatchedHighwater(payload.animeId, progressItem.episodeNumber);
     }
 
-    // 2. Update watch history (limit 100) - read directly without scanning disk keys
-    const rawHistory = AppStorage.getObject<WatchHistoryItem[]>(StorageKeys.WATCH_HISTORY);
-    const history = Array.isArray(rawHistory) ? rawHistory : [];
-    const filteredHistory = history.filter(
-      (h) => !(h.animeId === payload.animeId && h.episodeNumber === payload.episodeNumber),
-    );
-    const historyItem: WatchHistoryItem = {
-      animeId: payload.animeId,
-      title: animeTitle,
-      thumbnail,
-      episodeId: payload.episodeId,
-      episodeNumber: payload.episodeNumber,
-      position: currentTime,
-      duration,
-      progressPercent: percentage,
-      updatedAt,
-      isCompleted,
-      dataId,
-      serverId,
-    };
-    filteredHistory.unshift(historyItem);
-    AppStorage.setObject(StorageKeys.WATCH_HISTORY, filteredHistory.slice(0, 100));
+    // 2. Update watch history ONLY when Watch History is enabled
+    let historyItem: WatchHistoryItem | null = null;
+    if (historyEnabled) {
+      const rawHistory = AppStorage.getObject<WatchHistoryItem[]>(StorageKeys.WATCH_HISTORY);
+      const history = Array.isArray(rawHistory) ? rawHistory : [];
+      const filteredHistory = history.filter(
+        (h) => !(h.animeId === payload.animeId && h.episodeNumber === payload.episodeNumber),
+      );
+      historyItem = {
+        animeId: payload.animeId,
+        title: animeTitle,
+        thumbnail,
+        episodeId: payload.episodeId,
+        episodeNumber: payload.episodeNumber,
+        position: currentTime,
+        duration,
+        progressPercent: percentage,
+        updatedAt,
+        isCompleted,
+        dataId,
+        serverId,
+      };
+      filteredHistory.unshift(historyItem);
+      AppStorage.setObject(StorageKeys.WATCH_HISTORY, filteredHistory.slice(0, 100));
+    }
 
-    // 3. Update continue watching (deduplicated by animeId, limit 50) - read directly without scanning disk keys
+    // 3. Update continue watching (always active & independent from Watch History)
     const rawContinue = AppStorage.getObject<ContinueWatchingItem[]>(StorageKeys.CONTINUE_WATCHING);
     const continueList = Array.isArray(rawContinue)
       ? rawContinue.filter((c) => c.animeId !== payload.animeId)
@@ -1455,7 +1401,9 @@ export const AppStorage = {
     AppStorage.setObject(StorageKeys.CONTINUE_WATCHING, continueList.slice(0, 50));
 
     AppStorage.recordSyncMutation('watchProgress', progressItem);
-    AppStorage.recordSyncMutation('watchHistory', historyItem);
+    if (historyItem) {
+      AppStorage.recordSyncMutation('watchHistory', historyItem);
+    }
 
     const isConcluded = Boolean(isCompleted && !payload.nextEpisode && !isOngoing);
     if (isConcluded) {
@@ -1474,27 +1422,39 @@ export const AppStorage = {
 
   clearWatchHistory: (): void => {
     const rawHistory = AppStorage.getObject<WatchHistoryItem[]>(StorageKeys.WATCH_HISTORY) || [];
-    const continueList = AppStorage.getObject<ContinueWatchingItem[]>(StorageKeys.CONTINUE_WATCHING) || [];
+    const continueList = AppStorage.getContinueWatching();
+    const activeContinueAnimeIds = new Set(continueList.map((c) => c.animeId));
+
     const deletions: Array<{ type: string; key: string }> = [];
     for (const item of rawHistory) {
       deletions.push({ type: 'watch_history', key: `${item.animeId}:${item.episodeNumber}` });
-      deletions.push({ type: 'watch_progress', key: `${item.animeId}:${item.episodeNumber}` });
+      if (!activeContinueAnimeIds.has(item.animeId)) {
+        deletions.push({ type: 'watch_progress', key: `${item.animeId}:${item.episodeNumber}` });
+      }
     }
-    for (const c of continueList) {
-      deletions.push({ type: 'continue_watching', key: c.animeId });
+
+    // Remove episode-level progress keys only for series not currently in Continue Watching
+    const allKeys = storage.getAllKeys();
+    for (const key of allKeys) {
+      if (!key.startsWith(StorageKeys.WATCH_PROGRESS_PREFIX)) continue;
+      const progItem = AppStorage.getObject<WatchProgressItem>(key);
+      if (!progItem?.animeId) {
+        storage.remove(key);
+        continue;
+      }
+      if (!activeContinueAnimeIds.has(progItem.animeId)) {
+        deletions.push({
+          type: 'watch_progress',
+          key: `${progItem.animeId}:${progItem.episodeNumber}`,
+        });
+        storage.remove(key);
+      }
     }
+
     if (deletions.length > 0) {
       AppStorage.recordSyncDeletions(deletions);
     }
     AppStorage.remove(StorageKeys.WATCH_HISTORY);
-    AppStorage.remove(StorageKeys.CONTINUE_WATCHING);
-    // Remove all episode-level progress keys
-    const allKeys = storage.getAllKeys();
-    for (const key of allKeys) {
-      if (key.startsWith(StorageKeys.WATCH_PROGRESS_PREFIX)) {
-        storage.remove(key);
-      }
-    }
     notifySettingsListeners(AppStorage.getSettings());
   },
 

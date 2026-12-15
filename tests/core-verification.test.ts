@@ -122,6 +122,8 @@ import {
   BatterySettingsCard,
   SyncSettingsCard,
   SyncDevicesCard,
+  groupAndSortDevices,
+  computeDeviceSummaryCounts,
   SyncConnectModal,
   AuthorizeTvModal,
   SyncProfileModal,
@@ -659,17 +661,25 @@ assert(
   'Episodio 2 deve rimanere in cronologia'
 );
 
-// Test disabilitazione cronologia (Retention = -1 / OFF)
+// Test disabilitazione cronologia (Retention = -1 / OFF): Continue Watching resta attivo e indipendente
 AppStorage.setHistoryRetentionDays(-1);
 assert.strictEqual(AppStorage.getHistoryRetentionDays(), -1, 'Retention deve essere -1 (OFF)');
 assert.strictEqual(AppStorage.isHistoryEnabled(), false, 'isHistoryEnabled deve essere false');
 assert.strictEqual(AppStorage.getWatchHistory().length, 0, 'getWatchHistory deve restituire [] quando OFF');
-assert.strictEqual(AppStorage.getContinueWatching().length, 0, 'getContinueWatching deve restituire [] quando OFF');
+assert(
+  AppStorage.getContinueWatching().some((c) => c.animeId === 'item-to-remove-anime'),
+  'getContinueWatching deve rimanere disponibile e indipendente anche quando la cronologia è OFF'
+);
+assert(
+  AppStorage.getWatchProgress('item-to-remove-anime', 2) !== undefined,
+  'getWatchProgress deve rimanere disponibile per il resume anche quando la cronologia è OFF'
+);
 
 // Ripristino cronologia attiva (90 giorni)
 AppStorage.setHistoryRetentionDays(90);
 assert.strictEqual(AppStorage.getHistoryRetentionDays(), 90, 'Retention deve tornare a 90');
 assert.strictEqual(AppStorage.isHistoryEnabled(), true, 'isHistoryEnabled deve tornare true');
+AppStorage.removeContinueWatching('item-to-remove-anime');
 AppStorage.clearWatchHistory();
 
 // TLD & Custom Domain Scraper Synchronization
@@ -2699,7 +2709,8 @@ assert.strictEqual(AppStorage.removeFavorites([]), 0, 'removeFavorites([]) deve 
 AppStorage.removeFavorite('fav-multi-2');
 assert.strictEqual(AppStorage.getFavorites().length, 0, 'Tutti i preferiti di test devono essere puliti');
 
-// 2. Verifica AppStorage.removeWatchHistoryItems (rimozione multipla e aggiornamento continueWatching)
+// 2. Verifica AppStorage.removeWatchHistoryItems (rimozione multipla indipendente da continueWatching)
+AppStorage.remove(StorageKeys.CONTINUE_WATCHING);
 AppStorage.clearWatchHistory();
 AppStorage.saveWatchProgress({
   animeId: 'hist-multi-a',
@@ -2739,11 +2750,21 @@ assert.strictEqual(remainingHistAfterMulti[0].animeId, 'hist-multi-a');
 assert.strictEqual(remainingHistAfterMulti[0].episodeNumber, 1);
 
 const continueAfterMulti = AppStorage.getContinueWatching();
-assert.strictEqual(continueAfterMulti.length, 1, 'hist-multi-b deve essere rimosso da continueWatching e hist-multi-a deve aggiornarsi');
-assert.strictEqual(continueAfterMulti[0].animeId, 'hist-multi-a');
-assert.strictEqual(continueAfterMulti[0].episodeNumber, 1, 'continueWatching deve tornare all episodio 1 rimanente');
-assert.strictEqual(AppStorage.getWatchProgress('hist-multi-a', 2), undefined, 'Progress key ep 2 rimosso deve essere eliminato');
+assert.strictEqual(continueAfterMulti.length, 2, 'La rimozione dalla cronologia NON deve rimuovere o alterare continueWatching');
+assert.strictEqual(
+  continueAfterMulti.find((c) => c.animeId === 'hist-multi-a')?.episodeNumber,
+  2,
+  'continueWatching per hist-multi-a deve rimanere all episodio 2'
+);
+assert.strictEqual(
+  continueAfterMulti.find((c) => c.animeId === 'hist-multi-b')?.episodeNumber,
+  1,
+  'hist-multi-b deve restare intatto in continueWatching'
+);
+assert(AppStorage.getWatchProgress('hist-multi-a', 2) !== undefined, 'Il progresso dell episodio attivo in continueWatching deve restare protetto');
 assert(AppStorage.getWatchProgress('hist-multi-a', 1) !== undefined, 'Progress key ep 1 non rimosso deve persistere');
+AppStorage.removeContinueWatching('hist-multi-a');
+AppStorage.removeContinueWatching('hist-multi-b');
 AppStorage.clearWatchHistory();
 
 // 3. Verifica esportazioni hook & componenti di selezione
@@ -3454,7 +3475,7 @@ AppStorage.recordSyncDeletion('favorite', 're-add-anime');
 assert.strictEqual(AppStorage.getPendingSyncDeletions().length, 1, 'Cancellazione deve accodare tombstone');
 assert.strictEqual((AppStorage.getPendingSyncMutations().favorites || []).length, 0, 'Cancellazione deve rimuovere la mutation pendente');
 
-// Test wildcard history deletion generates watch_progress tombstones for discrete keys
+// Test wildcard history deletion generates watch_progress tombstones for non-ContinueWatching episodes
 AppStorage.saveWatchProgress({
   animeId: 'wildcard-test-anime',
   animeTitle: 'Wildcard Title',
@@ -3472,10 +3493,17 @@ AppStorage.saveWatchProgress({
   duration: 1400,
 });
 AppStorage.clearPendingSyncDeletions();
-AppStorage.removeWatchHistoryItem('wildcard-test-anime'); // Wildcard removal (no ep specified)
+AppStorage.removeWatchHistoryItem('wildcard-test-anime'); // Wildcard removal while Ep 2 is in Continue Watching
+const wildcardDelsWhileCw = AppStorage.getPendingSyncDeletions();
+assert(wildcardDelsWhileCw.some((d) => d.type === 'watch_progress' && d.key === 'wildcard-test-anime:1'), 'Wildcard deletion deve generare tombstone progress per ep 1');
+assert(!wildcardDelsWhileCw.some((d) => d.type === 'continue_watching' && d.key === 'wildcard-test-anime'), 'Wildcard history deletion NON deve rimuovere continue_watching');
+assert(AppStorage.getContinueWatching().some((c) => c.animeId === 'wildcard-test-anime' && c.episodeNumber === 2), 'Continue Watching Ep 2 deve rimanere intatto');
+
+AppStorage.removeContinueWatching('wildcard-test-anime');
+AppStorage.clearPendingSyncDeletions();
+AppStorage.removeWatchHistoryItem('wildcard-test-anime'); // Wildcard removal when no longer in Continue Watching
 const wildcardDels = AppStorage.getPendingSyncDeletions();
-assert(wildcardDels.some((d) => d.type === 'watch_progress' && d.key === 'wildcard-test-anime:1'), 'Wildcard deletion deve generare tombstone progress per ep 1');
-assert(wildcardDels.some((d) => d.type === 'watch_progress' && d.key === 'wildcard-test-anime:2'), 'Wildcard deletion deve generare tombstone progress per ep 2');
+assert(wildcardDels.some((d) => d.type === 'watch_progress' && d.key === 'wildcard-test-anime:2'), 'Wildcard deletion fuori da Continue Watching deve generare tombstone progress per ep 2');
 
 // 4. KuroSyncClient SDK Methods Verification with Mock Fetch
 const mockClient = new KuroSyncClient({
@@ -6997,8 +7025,126 @@ try {
   globalThis.fetch = savedFetch40;
 }
 
-// 3. Verifiche statiche AGENTS.md sui file UI & rotte creati/modificati
+// 3. Verifica ordinamento/raggruppamento dispositivi (Profilo -> Piattaforma -> Nome A-Z)
+const groupedDevicesSample = groupAndSortDevices(
+  [
+    {
+      id: 'd-z-web',
+      profile_id: 'p-zeta',
+      profile_name: 'Zeta',
+      name: 'Safari Mac',
+      device_type: 'web',
+      platform: 'macos',
+      last_seen_at: 1000,
+      created_at: 1000,
+      revoked_at: null,
+    },
+    {
+      id: 'd-a-web-2',
+      profile_id: 'p-alpha',
+      profile_name: 'Alpha',
+      name: 'firefox linux',
+      device_type: 'web',
+      platform: 'linux',
+      last_seen_at: 2000,
+      created_at: 2000,
+      revoked_at: null,
+    },
+    {
+      id: 'd-a-web-1',
+      profile_id: 'p-alpha',
+      profile_name: 'Alpha',
+      name: 'Brave Windows',
+      device_type: 'web',
+      platform: 'windows',
+      last_seen_at: 3000,
+      created_at: 3000,
+      revoked_at: null,
+    },
+    {
+      id: 'd-b-mob-rev',
+      profile_id: 'p-beta',
+      profile_name: 'Beta',
+      name: 'Asus Old',
+      device_type: 'mobile',
+      platform: 'android',
+      last_seen_at: 1500,
+      created_at: 1500,
+      revoked_at: 1600,
+    },
+    {
+      id: 'd-b-mob-curr',
+      profile_id: 'p-beta',
+      profile_name: 'Beta',
+      name: 'Pixel 9 Pro',
+      device_type: 'mobile',
+      platform: 'android',
+      last_seen_at: 4000,
+      created_at: 4000,
+      revoked_at: null,
+      is_current: true,
+    },
+    {
+      id: 'd-b-mob-gal',
+      profile_id: 'p-beta',
+      profile_name: 'Beta',
+      name: 'Galaxy S24',
+      device_type: 'mobile',
+      platform: 'android',
+      last_seen_at: 3500,
+      created_at: 3500,
+      revoked_at: null,
+    },
+    {
+      id: 'd-b-tv',
+      profile_id: 'p-beta',
+      profile_name: 'Beta',
+      name: 'Shield TV',
+      device_type: 'tv',
+      platform: 'android-tv',
+      last_seen_at: 2500,
+      created_at: 2500,
+      revoked_at: null,
+    },
+  ],
+  { activeProfileId: 'p-beta', activeProfileName: 'Beta', currentDeviceId: 'd-b-mob-curr' }
+);
+
+assert.deepStrictEqual(
+  groupedDevicesSample.map((p) => p.profileName),
+  ['Beta', 'Alpha', 'Zeta'],
+  'I profili devono mettere il profilo attivo per primo e ordinare gli altri alfabeticamente'
+);
+assert.strictEqual(groupedDevicesSample[0].isActiveProfile, true);
+assert.deepStrictEqual(
+  groupedDevicesSample[0].platforms.map((pl) => pl.label),
+  ['MOBILE', 'TV'],
+  'Le piattaforme nel profilo devono essere raggruppate e ordinate'
+);
+assert.deepStrictEqual(
+  groupedDevicesSample[0].platforms[0].devices.map((d) => d.name),
+  ['Galaxy S24', 'Pixel 9 Pro', 'Asus Old'],
+  'I dispositivi attivi devono precedere i disconnessi ed essere ordinati alfabeticamente per nome'
+);
+assert.deepStrictEqual(
+  groupedDevicesSample[1].platforms[0].devices.map((d) => d.name),
+  ['Brave Windows', 'firefox linux'],
+  'Ordinamento alfabetico case-insensitive su nomi dispositivi Web'
+);
+const summarySample = computeDeviceSummaryCounts(
+  groupedDevicesSample.flatMap((g) => g.platforms.flatMap((pl) => pl.devices)),
+  groupedDevicesSample.length
+);
+assert.deepStrictEqual(summarySample, {
+  activeTotal: 6,
+  revokedTotal: 1,
+  activeWeb: 3,
+  profileCount: 3,
+});
+
+// 4. Verifiche statiche AGENTS.md sui file UI & rotte creati/modificati
 const syncDevicesCardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/SyncDevicesCard.tsx'), 'utf-8');
+const syncDevicesUtilsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/sync-devices-utils.ts'), 'utf-8');
 const syncDevicesRouteSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/settings/devices.tsx'), 'utf-8');
 const settingsStackLayoutSrc = fs.readFileSync(path.resolve(process.cwd(), 'app/settings/_layout.tsx'), 'utf-8');
 const syncSettingsCardLatestSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/SyncSettingsCard.tsx'), 'utf-8');
@@ -7010,6 +7156,7 @@ const settingsStylesLatestSrc = fs.readFileSync(path.resolve(process.cwd(), 'src
 
 for (const [label, src] of [
   ['SyncDevicesCard.tsx', syncDevicesCardSrc],
+  ['sync-devices-utils.ts', syncDevicesUtilsSrc],
   ['app/settings/devices.tsx', syncDevicesRouteSrc],
   ['SyncProfileModal.tsx', syncProfileModalLatestSrc],
   ['SyncConnectModal.tsx', syncConnectModalLatestSrc],
@@ -7031,7 +7178,10 @@ assert(syncConnectModalLatestSrc.includes('ProfileColorPicker'), 'SyncConnectMod
 assert(authorizeTvModalLatestSrc.includes('defaultValue='), 'AuthorizeTvModal deve usare TextInput non controllato (defaultValue)');
 
 assert(syncDevicesCardSrc.includes('ConfirmModal'), 'SyncDevicesCard deve proteggere tutte le azioni con ConfirmModal');
-assert(syncDevicesCardSrc.includes('ACCESSI WEB'), 'SyncDevicesCard deve filtrare per ACCESSI WEB');
+assert(!syncDevicesCardSrc.includes('refresh-outline'), 'SyncDevicesCard non deve avere il pulsante refresh manuale (c\'e\' pull-to-refresh)');
+assert(!syncDevicesCardSrc.includes('activeFilter'), 'SyncDevicesCard non deve avere filtri');
+assert(!syncDevicesCardSrc.includes('filterChips'), 'SyncDevicesCard non deve avere filterChips');
+assert(syncDevicesCardSrc.includes('groupAndSortDevices'), 'SyncDevicesCard deve raggruppare per profilo, piattaforma e nome');
 assert(syncDevicesCardSrc.includes('DISCONNETTI TUTTI GLI ACCESSI WEB'), 'SyncDevicesCard deve includere revoca bulk accessi web');
 assert(syncDevicesCardSrc.includes('PULISCI DISCONNESSI'), 'SyncDevicesCard deve includere pulizia record disconnessi');
 assert(syncDevicesCardSrc.includes('ELIMINA DEFINITIVAMENTE'), 'SyncDevicesCard deve includere eliminazione definitiva');
@@ -7039,13 +7189,19 @@ assert(syncDevicesCardSrc.includes('QUESTO DISPOSITIVO'), 'SyncDevicesCard deve 
 assert(syncDevicesCardSrc.includes('SyncManager.disconnect()'), 'SyncDevicesCard deve eseguire disconnect su revoca di questo dispositivo');
 
 assert(syncDevicesRouteSrc.includes('SettingsHeader'), 'app/settings/devices.tsx deve usare SettingsHeader');
+assert(syncDevicesRouteSrc.includes('RefreshControl'), 'app/settings/devices.tsx deve supportare pull-to-refresh con RefreshControl');
+assert(syncDevicesRouteSrc.includes('onRefreshComplete'), 'app/settings/devices.tsx deve sincronizzare RefreshControl con onRefreshComplete');
 assert(syncDevicesRouteSrc.includes('useFocusEffect'), 'app/settings/devices.tsx deve gestire hardwareBackPress con useFocusEffect');
 assert(syncDevicesRouteSrc.includes('hardwareBackPress'), 'app/settings/devices.tsx deve intercettare hardwareBackPress');
 assert(syncDevicesRouteSrc.includes('<SyncDevicesCard'), 'app/settings/devices.tsx deve montare SyncDevicesCard');
 assert(settingsStackLayoutSrc.includes('name="devices"'), 'app/settings/_layout.tsx deve registrare la rotta devices');
 
 assert(syncSettingsCardLatestSrc.includes('/settings/devices'), 'SyncSettingsCard deve navigare verso /settings/devices');
-assert(syncSettingsCardLatestSrc.includes('ACCESSI WEB & DISPOSITIVI'), 'SyncSettingsCard deve esporre la voce ACCESSI WEB & DISPOSITIVI');
+assert(syncSettingsCardLatestSrc.includes('GESTIONE ACCESSI'), 'SyncSettingsCard deve esporre il pulsante conciso GESTIONE ACCESSI');
+assert(
+  !syncSettingsCardLatestSrc.includes('GESTISCI SESSIONI WEB, TV E TELEFONI'),
+  'SyncSettingsCard non deve piu\' avere il sottotitolo prolisso'
+);
 assert(
   (syncSettingsCardLatestSrc.match(/setIsProfileModalOpen\(true\)/g) || []).length === 1,
   'SyncSettingsCard deve preservare esattamente un punto di apertura modale profili'
@@ -7053,6 +7209,7 @@ assert(
 
 assert(settingsStylesLatestSrc.includes('minHeight: 44'), 'settings.styles.ts deve garantire touch target >= 44dp');
 assert(settingsStylesLatestSrc.includes('minWidth: 44'), 'settings.styles.ts deve garantire larghezza minima touch target >= 44dp');
+assert(settingsStylesLatestSrc.includes('minWidth: 0'), 'settings.styles.ts deve usare minWidth: 0 per prevenire sovrapposizioni testo');
 
 console.log('✓ Creazione Profili In-App, SYNC_DEVICE_ID & Accessi Web/Dispositivi verificati con successo.');
 
@@ -7249,6 +7406,207 @@ const sourceSettingsRouteSrc = fs.readFileSync(
 assert(sourceSettingsRouteSrc.includes('<DefaultLinksSettingsCard'), 'app/settings/source.tsx deve integrare DefaultLinksSettingsCard');
 
 console.log('✓ Deep-Link Web AnimeWorld (App Links, Dominio Agnostico & Avvio Diretto Player) verificato con successo.');
+
+// -----------------------------------------------------------------------------
+// [42/42] Verifica Separazione Indipendente tra Cronologia & Currently Watching
+// -----------------------------------------------------------------------------
+console.log('\n[42/42] Verifica Separazione Indipendente tra Cronologia & Currently Watching...');
+
+AppStorage.remove(StorageKeys.CONTINUE_WATCHING);
+AppStorage.clearWatchHistory();
+AppStorage.clearPendingSyncDeletions();
+AppStorage.clearPendingSyncMutations();
+AppStorage.clearKnownTombstones();
+
+// 1. Con Cronologia OFF (-1), Continue Watching e resume progress continuano a funzionare normalmente
+AppStorage.setHistoryRetentionDays(-1);
+assert.strictEqual(AppStorage.isHistoryEnabled(), false);
+
+const savedWhileHistoryOff = AppStorage.saveWatchProgress({
+  animeId: 'cw-off-series.1',
+  animeTitle: 'Series While History Off',
+  thumbnail: 'https://example.com/cw-off.jpg',
+  episodeId: 'cw-off-ep-3',
+  episodeNumber: 3,
+  totalEpisodes: '?',
+  currentTime: 620,
+  duration: 1440,
+  isOngoing: true,
+});
+assert(savedWhileHistoryOff !== null, 'saveWatchProgress deve salvare il progresso anche con cronologia OFF');
+assert.strictEqual(AppStorage.getWatchHistory().length, 0, 'Con cronologia OFF getWatchHistory deve restare vuoto');
+
+const cwWhileOff = AppStorage.getContinueWatching();
+assert.strictEqual(cwWhileOff.length, 1, 'Continue Watching deve contenere la serie anche con cronologia OFF');
+assert.strictEqual(cwWhileOff[0].animeId, 'cw-off-series.1');
+assert.strictEqual(cwWhileOff[0].episodeNumber, 3);
+assert.strictEqual(cwWhileOff[0].position, 620);
+
+const progWhileOff = AppStorage.getWatchProgress('cw-off-series.1', 3);
+assert(progWhileOff !== undefined && progWhileOff.currentTime === 620, 'getWatchProgress deve restituire il minutaggio di ripresa anche con cronologia OFF');
+const latestWhileOff = AppStorage.getLatestAnimeProgress('cw-off-series.1');
+assert(latestWhileOff !== undefined && latestWhileOff.episodeNumber === 3 && latestWhileOff.currentTime === 620);
+
+// Verifica che riattivando la cronologia, l'episodio visto in modalità OFF non compaia retroattivamente nello storico
+AppStorage.setHistoryRetentionDays(90);
+assert.strictEqual(
+  AppStorage.getWatchHistory().some((h) => h.animeId === 'cw-off-series.1'),
+  false,
+  'Episodi visti con cronologia OFF non devono apparire nella cronologia alla riattivazione'
+);
+
+// 2. SyncManager.recordPlaybackProgress con cronologia OFF non deve accodare watchHistory
+AppStorage.setHistoryRetentionDays(-1);
+AppStorage.clearPendingSyncMutations();
+AppStorage.clearPendingSyncDeletions();
+AppStorage.setString(StorageKeys.SYNC_SERVER_URL, 'https://mock-sync.example.com');
+AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, 'mock-token-cw-sep');
+const prevFetchForCwSep = globalThis.fetch;
+(globalThis as any).fetch = async () => {
+  throw new Error('offline');
+};
+try {
+  await SyncManager.recordPlaybackProgress(
+    {
+      animeId: 'cw-off-series.1',
+      animeTitle: 'Series While History Off',
+      episodeId: 'cw-off-ep-3',
+      episodeNumber: 3,
+      totalEpisodes: '?',
+      currentTime: 700,
+      duration: 1440,
+      isOngoing: true,
+      isCompleted: false,
+    },
+    false
+  );
+  // Force commit into pending mutations while offline so pending queue can be inspected deterministically
+  await SyncManager.flushPlaybackProgress().catch(() => {});
+} finally {
+  (globalThis as any).fetch = prevFetchForCwSep;
+  SyncManager.cancelAutoSync();
+}
+const mutsWhileHistoryOff = AppStorage.getPendingSyncMutations();
+assert(
+  !Array.isArray(mutsWhileHistoryOff.watchHistory) || mutsWhileHistoryOff.watchHistory.length === 0,
+  'SyncManager non deve accodare watchHistory quando la cronologia è OFF'
+);
+assert(
+  Array.isArray(mutsWhileHistoryOff.continueWatching) &&
+    mutsWhileHistoryOff.continueWatching.some((c: any) => c.animeId === 'cw-off-series.1'),
+  'SyncManager deve continuare ad accodare continueWatching quando la cronologia è OFF'
+);
+assert(
+  Array.isArray(mutsWhileHistoryOff.watchProgress) &&
+    mutsWhileHistoryOff.watchProgress.some((p: any) => p.animeId === 'cw-off-series.1'),
+  'SyncManager deve continuare ad accodare watchProgress quando la cronologia è OFF'
+);
+await SyncManager.disconnect();
+AppStorage.remove(StorageKeys.SYNC_SERVER_URL);
+AppStorage.remove('sync.server_url_backup');
+AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
+
+// 3. clearWatchHistory() non deve cancellare Continue Watching, né i progressi delle serie in Continue Watching, né generare tombstones continue_watching
+AppStorage.setHistoryRetentionDays(90);
+AppStorage.clearPendingSyncDeletions();
+AppStorage.clearPendingSyncMutations();
+AppStorage.saveWatchProgress({
+  animeId: 'cw-off-series.1',
+  animeTitle: 'Series While History Off',
+  episodeId: 'cw-off-ep-3',
+  episodeNumber: 3,
+  totalEpisodes: '?',
+  currentTime: 750,
+  duration: 1440,
+  isOngoing: true,
+});
+AppStorage.saveWatchProgress({
+  animeId: 'finished-only-history.1',
+  animeTitle: 'Finished Show',
+  episodeId: 'fin-ep-12',
+  episodeNumber: 12,
+  totalEpisodes: 12,
+  currentTime: 1440,
+  duration: 1440,
+  isOngoing: false,
+});
+assert.strictEqual(AppStorage.getWatchHistory().length, 2, 'Entrambe le voci devono essere presenti in cronologia prima dello svuotamento');
+AppStorage.clearPendingSyncDeletions();
+AppStorage.clearWatchHistory();
+
+assert.strictEqual(AppStorage.getWatchHistory().length, 0, 'clearWatchHistory deve svuotare la cronologia');
+assert(
+  AppStorage.getContinueWatching().some((c) => c.animeId === 'cw-off-series.1' && c.position === 750),
+  'clearWatchHistory NON deve rimuovere le serie in Continue Watching'
+);
+assert(
+  AppStorage.getWatchProgress('cw-off-series.1', 3) !== undefined,
+  'clearWatchHistory deve proteggere il progresso delle serie presenti in Continue Watching'
+);
+assert.strictEqual(
+  AppStorage.getWatchProgress('finished-only-history.1', 12),
+  undefined,
+  'clearWatchHistory deve comunque eliminare i progressi delle serie non presenti in Continue Watching'
+);
+const clearDels = AppStorage.getPendingSyncDeletions();
+assert(
+  !clearDels.some((d) => d.type === 'continue_watching'),
+  'clearWatchHistory NON deve generare tombstones continue_watching'
+);
+assert(
+  clearDels.some((d) => d.type === 'watch_history' && d.key === 'cw-off-series.1:3'),
+  'clearWatchHistory deve generare tombstones watch_history'
+);
+assert(
+  !clearDels.some((d) => d.type === 'watch_progress' && d.key === 'cw-off-series.1:3'),
+  'clearWatchHistory NON deve generare tombstones watch_progress per serie attive in Continue Watching'
+);
+assert(
+  clearDels.some((d) => d.type === 'watch_progress' && d.key === 'finished-only-history.1:12'),
+  'clearWatchHistory deve generare tombstone watch_progress per serie non in Continue Watching'
+);
+
+// 4. cleanupExpiredHistory() non deve rimuovere voci Continue Watching più vecchie della retention cronologia
+const fortyDaysAgo = Date.now() - 40 * 24 * 60 * 60 * 1000;
+const cwBeforeExpire = AppStorage.getContinueWatching().map((c) => ({ ...c, updatedAt: fortyDaysAgo }));
+AppStorage.setObject(StorageKeys.CONTINUE_WATCHING, cwBeforeExpire);
+AppStorage.setObject(StorageKeys.WATCH_HISTORY, [
+  {
+    animeId: 'expired-history.1',
+    title: 'Expired History',
+    thumbnail: '',
+    episodeId: 'exp-1',
+    episodeNumber: 1,
+    position: 100,
+    duration: 1400,
+    progressPercent: 7,
+    updatedAt: fortyDaysAgo,
+  },
+]);
+AppStorage.cleanupExpiredHistory(30);
+assert.strictEqual(AppStorage.getWatchHistory().length, 0, 'cleanupExpiredHistory(30) deve rimuovere la cronologia scaduta');
+assert.strictEqual(
+  AppStorage.getContinueWatching().some((c) => c.animeId === 'cw-off-series.1'),
+  true,
+  'cleanupExpiredHistory(30) NON deve mai rimuovere serie da Continue Watching'
+);
+
+// 5. Verifica testi UI separazione in HistorySlider, settings/history.tsx e (tabs)/history.tsx
+const historySliderSrcCheck = fs.readFileSync(path.resolve(process.cwd(), 'src/components/HistorySlider.tsx'), 'utf-8');
+const settingsHistorySrcCheck = fs.readFileSync(path.resolve(process.cwd(), 'app/settings/history.tsx'), 'utf-8');
+const tabsHistorySrcCheck = fs.readFileSync(path.resolve(process.cwd(), 'app/(tabs)/history.tsx'), 'utf-8');
+assert(historySliderSrcCheck.includes('RIPRENDI A GUARDARE RESTA SEMPRE ATTIVO'), 'HistorySlider OFF deve chiarire che Riprendi a guardare resta attivo');
+assert(settingsHistorySrcCheck.includes('RIPRENDI A GUARDARE RESTERÀ INTATTA'), 'Settings history modal deve chiarire che Riprendi a guardare resterà intatta');
+assert(tabsHistorySrcCheck.includes('RIPRENDI A GUARDARE RESTERÀ INTATTA'), 'History tab modal deve chiarire che Riprendi a guardare resterà intatta');
+
+// Pulizia finale sandbox
+AppStorage.remove(StorageKeys.CONTINUE_WATCHING);
+AppStorage.clearWatchHistory();
+AppStorage.clearPendingSyncDeletions();
+AppStorage.clearPendingSyncMutations();
+AppStorage.clearKnownTombstones();
+
+console.log('✓ Separazione Indipendente Cronologia & Currently Watching verificata con successo.');
 
 // -----------------------------------------------------------------------------
 // Fine Test

@@ -462,7 +462,7 @@ export default function HistoryScreen() {
 
   const modalMessage = React.useMemo(() => {
     if (deleteTarget === 'all') {
-      return "VUOI DAVVERO CANCELLARE TUTTA LA CRONOLOGIA DI VISIONE? L'OPERAZIONE NON È REVERSIBILE.";
+      return "VUOI DAVVERO CANCELLARE TUTTA LA CRONOLOGIA DI VISIONE? LA SEZIONE RIPRENDI A GUARDARE RESTERÀ INTATTA. L'OPERAZIONE NON È REVERSIBILE.";
     }
     if (deleteTarget === 'selected') {
       if (selectedItems.length === 1) {
@@ -500,7 +500,7 @@ export default function HistoryScreen() {
           </View>
           <Text style={[styles.emptyTitle, { color: theme.colors.text }]}>CRONOLOGIA DISATTIVATA</Text>
           <Text style={[styles.emptySubtitle, { color: theme.colors.textSecondary }]}>
-            LA CRONOLOGIA È DISABILITATA NELLE IMPOSTAZIONI. PUOI RIATTIVARLA CON LO SLIDER DEDICATO.
+            LA CRONOLOGIA È DISABILITATA NELLE IMPOSTAZIONI. RIPRENDI A GUARDARE RESTA ATTIVO NELLA HOME.
           </Text>
           <Pressable
             style={[styles.settingsShortcutBtn, { backgroundColor: theme.colors.primary }]}

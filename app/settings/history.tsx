@@ -73,7 +73,7 @@ export default function HistorySettingsScreen() {
     setHistoryRetention(days);
     AppStorage.setHistoryRetentionDays(days);
     if (days === -1) {
-      showHistoryNotice('CRONOLOGIA DISATTIVATA (NASCOSTA DAI TAB)');
+      showHistoryNotice('CRONOLOGIA DISATTIVATA (RIPRENDI A GUARDARE RESTA ATTIVO)');
     } else if (days === 0) {
       showHistoryNotice('CRONOLOGIA SENZA SCADENZA (ATTIVA)');
     } else {
@@ -85,7 +85,7 @@ export default function HistorySettingsScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     AppStorage.clearWatchHistory();
     setIsClearHistoryConfirmOpen(false);
-    showHistoryNotice('CRONOLOGIA COMPLETAMENTE CANCELLATA');
+    showHistoryNotice('CRONOLOGIA CANCELLATA (RIPRENDI A GUARDARE PRESERVATO)');
   };
 
   const showSearchHistoryNotice = (msg: string) => {
@@ -229,7 +229,7 @@ export default function HistorySettingsScreen() {
       <ConfirmModal
         visible={isClearHistoryConfirmOpen}
         title="SVUOTA CRONOLOGIA"
-        message="VUOI DAVVERO CANCELLARE TUTTA LA CRONOLOGIA DI VISIONE? L'OPERAZIONE NON È REVERSIBILE."
+        message="VUOI DAVVERO CANCELLARE TUTTA LA CRONOLOGIA DI VISIONE? LA SEZIONE RIPRENDI A GUARDARE RESTERÀ INTATTA. L'OPERAZIONE NON È REVERSIBILE."
         icon="trash-outline"
         confirmText="CANCELLA TUTTO"
         onConfirm={handleConfirmClearHistory}

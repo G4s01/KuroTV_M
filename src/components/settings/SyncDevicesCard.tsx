@@ -11,14 +11,22 @@ import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { settingsStyles as styles } from './settings.styles';
 import { ConfirmModal } from '@/components/ConfirmModal';
-import { SyncManager, type DeviceItem } from '@/services/sync';
+import { SyncManager, type DeviceItem, type SyncStatus } from '@/services/sync';
 import { getContrastTextColor } from '@/theme';
-
-type DeviceFilter = 'web' | 'all' | 'tv' | 'mobile';
+import {
+  computeDeviceSummaryCounts,
+  formatDevicePlatformDetail,
+  formatDeviceTimestamp,
+  getDeviceTypeLabel,
+  groupAndSortDevices,
+  isCurrentSyncDevice,
+  isDeviceRevoked,
+} from './sync-devices-utils';
 
 interface SyncDevicesCardProps {
   theme: any;
   refreshSignal?: number;
+  onRefreshComplete?: () => void;
   onDisconnected?: () => void;
 }
 
@@ -31,70 +39,32 @@ interface PendingConfirmState {
   onConfirm: () => Promise<void>;
 }
 
-function normalizeTimestampMs(timestamp: number): number {
-  if (!timestamp || timestamp <= 0) return 0;
-  return timestamp > 10_000_000_000 ? timestamp : timestamp * 1000;
-}
-
-function formatDeviceTimestamp(timestamp: number | null | undefined): string {
-  if (!timestamp) return 'MAI';
-  const ms = normalizeTimestampMs(timestamp);
-  if (!ms) return 'MAI';
-  const date = new Date(ms);
-  const now = new Date();
-  const isToday =
-    date.getDate() === now.getDate() &&
-    date.getMonth() === now.getMonth() &&
-    date.getFullYear() === now.getFullYear();
-
-  const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (isToday) {
-    return `OGGI ALLE ${timeStr}`;
-  }
-  const dateStr = date.toLocaleDateString([], {
-    day: '2-digit',
-    month: '2-digit',
-    year: '2-digit',
-  });
-  return `${dateStr} • ${timeStr}`;
-}
-
-function getDeviceTypeIcon(deviceType: string): React.ComponentProps<typeof Ionicons>['name'] {
-  const normalized = (deviceType || '').toLowerCase();
-  if (normalized === 'web') return 'globe-outline';
-  if (normalized === 'tv') return 'tv-outline';
-  if (normalized === 'mobile') return 'phone-portrait-outline';
-  return 'hardware-chip-outline';
-}
-
-function getDeviceTypeLabel(deviceType: string): string {
-  const normalized = (deviceType || '').toLowerCase();
-  if (normalized === 'web') return 'WEB';
-  if (normalized === 'tv') return 'TV';
-  if (normalized === 'mobile') return 'MOBILE';
-  return (normalized || 'ALTRO').toUpperCase();
-}
-
 export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
   theme,
   refreshSignal = 0,
+  onRefreshComplete,
   onDisconnected,
 }) => {
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [currentDeviceId, setCurrentDeviceId] = useState<string>(() => SyncManager.getCurrentDeviceId());
-  const [activeFilter, setActiveFilter] = useState<DeviceFilter>('all');
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => SyncManager.getStatus());
   const [isLoading, setIsLoading] = useState(true);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
   const [isBulkBusy, setIsBulkBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
-  // Custom OLED Rename Modal state (uncontrolled TextInput)
+  // Custom OLED Rename Modal state (uncontrolled IME-safe TextInput)
   const [renamingDevice, setRenamingDevice] = useState<DeviceItem | null>(null);
   const [renameInputKey, setRenameInputKey] = useState(0);
   const [isSavingRename, setIsSavingRename] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const renameValueRef = useRef('');
+
+  const onRefreshCompleteRef = useRef(onRefreshComplete);
+  onRefreshCompleteRef.current = onRefreshComplete;
+  const onDisconnectedRef = useRef(onDisconnected);
+  onDisconnectedRef.current = onDisconnected;
 
   // Unified ConfirmModal state
   const [confirmState, setConfirmState] = useState<PendingConfirmState>({
@@ -108,6 +78,11 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
 
   const primaryContrast = getContrastTextColor(theme.colors.primary);
 
+  useEffect(() => {
+    const unsub = SyncManager.addSyncListener(setSyncStatus);
+    return unsub;
+  }, []);
+
   const loadDevices = useCallback(async () => {
     setIsLoading(true);
     setErrorMsg(null);
@@ -119,73 +94,35 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
       } else {
         setErrorMsg(res.error || 'IMPOSSIBILE RECUPERARE I DISPOSITIVI');
         if (res.wasLoggedOut) {
-          onDisconnected?.();
+          onDisconnectedRef.current?.();
         }
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'ERRORE DI RETE NEL CARICAMENTO DISPOSITIVI');
     } finally {
       setIsLoading(false);
+      onRefreshCompleteRef.current?.();
     }
-  }, [onDisconnected]);
+  }, []);
 
   useEffect(() => {
     loadDevices();
   }, [loadDevices, refreshSignal]);
 
-  const sortedDevices = useMemo(() => {
-    const copy = [...devices];
-    copy.sort((a, b) => {
-      const aRevoked = a.revoked_at !== null && a.revoked_at !== undefined;
-      const bRevoked = b.revoked_at !== null && b.revoked_at !== undefined;
-      if (aRevoked !== bRevoked) return aRevoked ? 1 : -1;
-
-      const aTs = normalizeTimestampMs(a.last_seen_at || a.created_at);
-      const bTs = normalizeTimestampMs(b.last_seen_at || b.created_at);
-      return bTs - aTs;
-    });
-    return copy;
-  }, [devices]);
-
-  const counts = useMemo(() => {
-    let activeTotal = 0;
-    let revokedTotal = 0;
-    let activeWeb = 0;
-    let activeTv = 0;
-    let activeMobile = 0;
-
-    for (const item of devices) {
-      const isRevoked = item.revoked_at !== null && item.revoked_at !== undefined;
-      const typeLower = (item.device_type || '').toLowerCase();
-      if (isRevoked) {
-        revokedTotal += 1;
-      } else {
-        activeTotal += 1;
-        if (typeLower === 'web') activeWeb += 1;
-        else if (typeLower === 'tv') activeTv += 1;
-        else if (typeLower === 'mobile') activeMobile += 1;
-      }
-    }
-
-    return { activeTotal, revokedTotal, activeWeb, activeTv, activeMobile };
-  }, [devices]);
-
-  const activeWebSessions = useMemo(
+  const profileGroups = useMemo(
     () =>
-      sortedDevices.filter(
-        (d) =>
-          (d.device_type || '').toLowerCase() === 'web' &&
-          (d.revoked_at === null || d.revoked_at === undefined)
-      ),
-    [sortedDevices]
+      groupAndSortDevices(devices, {
+        activeProfileId: syncStatus.profileId,
+        activeProfileName: syncStatus.profileName,
+        currentDeviceId,
+      }),
+    [devices, syncStatus.profileId, syncStatus.profileName, currentDeviceId]
   );
 
-  const filteredDevices = useMemo(() => {
-    if (activeFilter === 'all') return sortedDevices;
-    return sortedDevices.filter(
-      (d) => (d.device_type || '').toLowerCase() === activeFilter
-    );
-  }, [activeFilter, sortedDevices]);
+  const counts = useMemo(
+    () => computeDeviceSummaryCounts(devices, profileGroups.length),
+    [devices, profileGroups.length]
+  );
 
   const closeConfirm = () => {
     setConfirmState((prev) => ({ ...prev, visible: false }));
@@ -231,7 +168,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
         setRenameError(res.error || 'IMPOSSIBILE RINOMINARE IL DISPOSITIVO');
         if (res.wasLoggedOut) {
           setRenamingDevice(null);
-          onDisconnected?.();
+          onDisconnectedRef.current?.();
         }
       }
     } catch (err: any) {
@@ -267,7 +204,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
             if (isCurrentDevice) {
               await SyncManager.disconnect();
-              onDisconnected?.();
+              onDisconnectedRef.current?.();
               return;
             }
             setFeedbackMsg(`SESSIONE "${device.name}" DISCONNESSA`);
@@ -276,7 +213,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
             setErrorMsg(res.error || 'IMPOSSIBILE DISCONNETTERE IL DISPOSITIVO');
             if (res.wasLoggedOut) {
-              onDisconnected?.();
+              onDisconnectedRef.current?.();
             }
           }
         } catch (err: any) {
@@ -314,7 +251,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
             setErrorMsg(res.error || 'IMPOSSIBILE ELIMINARE IL DISPOSITIVO');
             if (res.wasLoggedOut) {
-              onDisconnected?.();
+              onDisconnectedRef.current?.();
             }
           }
         } catch (err: any) {
@@ -352,7 +289,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
             setErrorMsg(res.error || 'IMPOSSIBILE DISCONNETTERE GLI ACCESSI WEB');
             if (res.wasLoggedOut) {
-              onDisconnected?.();
+              onDisconnectedRef.current?.();
             }
           }
         } catch (err: any) {
@@ -390,7 +327,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
             setErrorMsg(res.error || 'IMPOSSIBILE PULIRE I DISPOSITIVI DISCONNESSI');
             if (res.wasLoggedOut) {
-              onDisconnected?.();
+              onDisconnectedRef.current?.();
             }
           }
         } catch (err: any) {
@@ -403,49 +340,14 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
     });
   };
 
-  const filterChips: Array<{ id: DeviceFilter; label: string; count?: number }> = [
-    { id: 'web', label: 'ACCESSI WEB', count: counts.activeWeb },
-    { id: 'all', label: 'TUTTI', count: devices.length },
-    { id: 'tv', label: 'TV', count: counts.activeTv },
-    { id: 'mobile', label: 'MOBILE', count: counts.activeMobile },
-  ];
-
   const errorColor = theme.colors.error || '#EF4444';
   const successColor = theme.colors.success || '#10B981';
 
   return (
     <View style={{ gap: 14 }}>
-      {/* Summary Header Card */}
-      <View style={[styles.card, { borderColor: theme.colors.border }]}>
-        <View style={styles.deviceWebHighlightHeader}>
-          <View style={styles.deviceSectionTitleRow}>
-            <Ionicons name="shield-checkmark-outline" size={18} color={theme.colors.primary} />
-            <Text style={[styles.deviceSectionTitle, { color: theme.colors.text }]}>
-              SESSIONI E DISPOSITIVI COLLEGATI
-            </Text>
-          </View>
-          <Pressable
-            style={[
-              styles.syncIconBtn,
-              { backgroundColor: theme.colors.card, borderColor: theme.colors.border },
-            ]}
-            onPress={() => {
-              Haptics.selectionAsync().catch(() => {});
-              loadDevices();
-            }}
-            disabled={isLoading || isBulkBusy}
-            accessibilityRole="button"
-            accessibilityLabel="AGGIORNA DISPOSITIVI"
-          >
-            {isLoading ? (
-              <ActivityIndicator size="small" color={theme.colors.primary} />
-            ) : (
-              <Ionicons name="refresh-outline" size={18} color={theme.colors.text} />
-            )}
-          </Pressable>
-        </View>
-
-        <View style={[styles.deviceStatsRow, { marginTop: 10 }]}>
+      {/* Minimal Summary Strip (Pull-down gesture refreshes; no filter/refresh clutter) */}
+      {devices.length > 0 ? (
+        <View style={styles.deviceStatsRow}>
           <View
             style={[
               styles.deviceStatPill,
@@ -465,153 +367,33 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             style={[
               styles.deviceStatPill,
               {
-                backgroundColor: counts.activeWeb > 0 ? '#3B82F618' : theme.colors.card,
-                borderColor: counts.activeWeb > 0 ? '#3B82F666' : theme.colors.border,
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
               },
             ]}
           >
-            <Ionicons
-              name="globe-outline"
-              size={12}
-              color={counts.activeWeb > 0 ? '#60A5FA' : theme.colors.textMuted}
-            />
-            <Text
-              style={[
-                styles.deviceStatText,
-                { color: counts.activeWeb > 0 ? '#60A5FA' : theme.colors.textMuted },
-              ]}
-            >
-              WEB: {counts.activeWeb}
+            <Ionicons name="people-outline" size={12} color={theme.colors.textMuted} />
+            <Text style={[styles.deviceStatText, { color: theme.colors.textMuted }]}>
+              PROFILI: {counts.profileCount}
             </Text>
           </View>
 
-          <View
-            style={[
-              styles.deviceStatPill,
-              {
-                backgroundColor: counts.revokedTotal > 0 ? `${errorColor}15` : theme.colors.card,
-                borderColor: counts.revokedTotal > 0 ? `${errorColor}44` : theme.colors.border,
-              },
-            ]}
-          >
-            <Text
+          {counts.revokedTotal > 0 ? (
+            <View
               style={[
-                styles.deviceStatText,
-                { color: counts.revokedTotal > 0 ? errorColor : theme.colors.textMuted },
+                styles.deviceStatPill,
+                {
+                  backgroundColor: `${errorColor}15`,
+                  borderColor: `${errorColor}44`,
+                },
               ]}
             >
-              DISCONNESSI: {counts.revokedTotal}
-            </Text>
-          </View>
-        </View>
-
-        {/* Quick Filter Chips */}
-        <View style={[styles.deviceFilterRow, { marginTop: 12 }]}>
-          {filterChips.map((chip) => {
-            const isSelected = activeFilter === chip.id;
-            const chipTextColor = isSelected ? primaryContrast : theme.colors.textMuted;
-            return (
-              <Pressable
-                key={chip.id}
-                style={[
-                  styles.deviceFilterChip,
-                  {
-                    backgroundColor: isSelected ? theme.colors.primary : theme.colors.card,
-                    borderColor: isSelected ? theme.colors.primary : theme.colors.border,
-                  },
-                ]}
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  setActiveFilter(chip.id);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={`FILTRO ${chip.label}`}
-                accessibilityState={{ selected: isSelected }}
-              >
-                <Text style={[styles.deviceFilterChipText, { color: chipTextColor }]}>
-                  {chip.label}
-                  {typeof chip.count === 'number' ? ` (${chip.count})` : ''}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
-
-      {/* Dedicated Highlighted Web Sessions Card */}
-      {counts.activeWeb > 0 ? (
-        <View
-          style={[
-            styles.deviceWebHighlightCard,
-            {
-              backgroundColor: '#3B82F612',
-              borderColor: '#3B82F666',
-            },
-          ]}
-        >
-          <View style={styles.deviceWebHighlightHeader}>
-            <View style={styles.deviceSectionTitleRow}>
-              <Ionicons name="globe-outline" size={18} color="#60A5FA" />
-              <Text style={[styles.deviceSectionTitle, { color: theme.colors.text }]}>
-                ACCESSI CONSOLE WEB ATTIVI ({activeWebSessions.length})
+              <Text style={[styles.deviceStatText, { color: errorColor }]}>
+                DISCONNESSI: {counts.revokedTotal}
               </Text>
             </View>
-          </View>
-
-          <Text style={[styles.deviceMetaText, { color: theme.colors.textMuted }]}>
-            {activeWebSessions
-              .slice(0, 3)
-              .map((w) => `${w.name} (${formatDeviceTimestamp(w.last_seen_at || w.created_at)})`)
-              .join(' • ')}
-          </Text>
-
-          <Pressable
-            style={[
-              styles.deviceBulkBtn,
-              {
-                backgroundColor: `${errorColor}18`,
-                borderColor: `${errorColor}66`,
-                opacity: isBulkBusy ? 0.65 : 1,
-              },
-            ]}
-            onPress={handleConfirmRevokeAllWeb}
-            disabled={isBulkBusy}
-            accessibilityRole="button"
-            accessibilityLabel="DISCONNETTI TUTTI GLI ACCESSI WEB"
-          >
-            {isBulkBusy ? (
-              <ActivityIndicator size="small" color={errorColor} />
-            ) : (
-              <Ionicons name="log-out-outline" size={16} color={errorColor} />
-            )}
-            <Text style={[styles.deviceBulkBtnText, { color: errorColor }]}>
-              DISCONNETTI TUTTI GLI ACCESSI WEB
-            </Text>
-          </Pressable>
+          ) : null}
         </View>
-      ) : null}
-
-      {/* Bulk Cleanup Revoked Button */}
-      {counts.revokedTotal > 0 ? (
-        <Pressable
-          style={[
-            styles.deviceBulkBtn,
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: `${errorColor}55`,
-              opacity: isBulkBusy ? 0.65 : 1,
-            },
-          ]}
-          onPress={handleConfirmPurgeRevoked}
-          disabled={isBulkBusy}
-          accessibilityRole="button"
-          accessibilityLabel="PULISCI DISCONNESSI"
-        >
-          <Ionicons name="trash-outline" size={16} color={errorColor} />
-          <Text style={[styles.deviceBulkBtnText, { color: errorColor }]}>
-            PULISCI DISCONNESSI ({counts.revokedTotal})
-          </Text>
-        </Pressable>
       ) : null}
 
       {/* Feedback & Error Notices */}
@@ -622,6 +404,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             {
               backgroundColor: `${successColor}18`,
               borderColor: successColor,
+              marginTop: 0,
             },
           ]}
         >
@@ -639,6 +422,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             {
               backgroundColor: `${errorColor}18`,
               borderColor: errorColor,
+              marginTop: 0,
             },
           ]}
         >
@@ -649,218 +433,442 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
         </View>
       ) : null}
 
-      {/* Devices List */}
+      {/* Devices List Grouped by Profile -> Platform -> Alphabetical Name */}
       {isLoading && devices.length === 0 ? (
-        <View style={[styles.card, { borderColor: theme.colors.border, alignItems: 'center', paddingVertical: 28, gap: 10 }]}>
+        <View
+          style={[
+            styles.card,
+            { borderColor: theme.colors.border, alignItems: 'center', paddingVertical: 28, gap: 10 },
+          ]}
+        >
           <ActivityIndicator size="small" color={theme.colors.primary} />
           <Text style={[styles.deviceMetaText, { color: theme.colors.textMuted }]}>
-            CARICAMENTO SESSIONI E DISPOSITIVI...
+            CARICAMENTO DISPOSITIVI...
           </Text>
         </View>
-      ) : filteredDevices.length === 0 ? (
-        <View style={[styles.card, { borderColor: theme.colors.border, alignItems: 'center', paddingVertical: 24, gap: 8 }]}>
+      ) : profileGroups.length === 0 ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: theme.colors.border, alignItems: 'center', paddingVertical: 28, gap: 8 },
+          ]}
+        >
           <Ionicons name="desktop-outline" size={28} color={theme.colors.textMuted} />
           <Text style={[styles.deviceSectionTitle, { color: theme.colors.textMuted, textAlign: 'center' }]}>
-            {activeFilter === 'web'
-              ? 'NESSUN ACCESSO WEB RILEVATO'
-              : 'NESSUN DISPOSITIVO IN QUESTA CATEGORIA'}
+            NESSUN DISPOSITIVO COLLEGATO
           </Text>
         </View>
       ) : (
-        <View style={{ gap: 10 }}>
-          {filteredDevices.map((device) => {
-            const isCurrent = Boolean(
-              device.is_current || (currentDeviceId && device.id === currentDeviceId)
-            );
-            const isRevoked = device.revoked_at !== null && device.revoked_at !== undefined;
-            const isBusy = busyDeviceId === device.id || isBulkBusy;
-            const typeLabel = getDeviceTypeLabel(device.device_type);
-            const isWeb = (device.device_type || '').toLowerCase() === 'web';
-            const iconColor = isRevoked
-              ? theme.colors.textMuted
-              : isWeb
-                ? '#60A5FA'
-                : isCurrent
-                  ? theme.colors.primary
-                  : theme.colors.text;
-
+        <View style={{ gap: 14 }}>
+          {profileGroups.map((profileGroup) => {
+            const profileInitial = (profileGroup.profileName || 'P').charAt(0).toUpperCase();
             return (
               <View
-                key={device.id}
+                key={profileGroup.profileId}
                 style={[
-                  styles.deviceCard,
+                  styles.deviceProfileSection,
                   {
                     backgroundColor: theme.colors.surface,
-                    borderColor: isCurrent
-                      ? `${theme.colors.primary}88`
-                      : isWeb && !isRevoked
-                        ? '#3B82F655'
-                        : theme.colors.border,
-                    opacity: isRevoked ? 0.78 : 1,
+                    borderColor: profileGroup.isActiveProfile
+                      ? `${theme.colors.primary}66`
+                      : theme.colors.border,
                   },
                 ]}
               >
-                <View style={styles.deviceCardTop}>
-                  <View
-                    style={[
-                      styles.deviceIconBox,
-                      {
-                        backgroundColor: isWeb && !isRevoked ? '#3B82F618' : theme.colors.card,
-                        borderColor: isCurrent ? theme.colors.primary : theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Ionicons name={getDeviceTypeIcon(device.device_type)} size={20} color={iconColor} />
-                  </View>
-
-                  <View style={styles.deviceInfoCol}>
-                    <View style={styles.deviceTitleRow}>
-                      <Text style={[styles.deviceName, { color: theme.colors.text }]}>
-                        {device.name}
+                {/* Tier 1: Profile Header */}
+                <View style={styles.deviceProfileHeader}>
+                  <View style={styles.deviceProfileHeaderLeft}>
+                    <View
+                      style={[
+                        styles.deviceProfileAvatar,
+                        {
+                          backgroundColor: profileGroup.isActiveProfile
+                            ? `${theme.colors.primary}20`
+                            : theme.colors.card,
+                          borderColor: profileGroup.isActiveProfile
+                            ? theme.colors.primary
+                            : theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.deviceProfileAvatarText,
+                          {
+                            color: profileGroup.isActiveProfile
+                              ? theme.colors.primary
+                              : theme.colors.text,
+                          },
+                        ]}
+                      >
+                        {profileInitial}
                       </Text>
-
-                      <View
-                        style={[
-                          styles.deviceBadge,
-                          {
-                            backgroundColor: isWeb ? '#3B82F620' : theme.colors.card,
-                            borderColor: isWeb ? '#3B82F666' : theme.colors.border,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.deviceBadgeText,
-                            { color: isWeb ? '#60A5FA' : theme.colors.textMuted },
-                          ]}
-                        >
-                          {typeLabel}
-                        </Text>
-                      </View>
-
-                      {isCurrent ? (
-                        <View
-                          style={[
-                            styles.deviceBadge,
-                            {
-                              backgroundColor: `${theme.colors.primary}20`,
-                              borderColor: theme.colors.primary,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.deviceBadgeText, { color: theme.colors.primary }]}>
-                            QUESTO DISPOSITIVO
-                          </Text>
-                        </View>
-                      ) : null}
-
-                      <View
-                        style={[
-                          styles.deviceBadge,
-                          {
-                            backgroundColor: isRevoked ? `${errorColor}18` : `${successColor}18`,
-                            borderColor: isRevoked ? errorColor : successColor,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.deviceBadgeText,
-                            { color: isRevoked ? errorColor : successColor },
-                          ]}
-                        >
-                          {isRevoked ? 'DISCONNESSO' : 'ATTIVO'}
-                        </Text>
-                      </View>
                     </View>
 
-                    <Text style={[styles.deviceMetaText, { color: theme.colors.textMuted }]}>
-                      PROFILO: {(device.profile_name || 'SCONOSCIUTO').toUpperCase()}
+                    <Text
+                      style={[styles.deviceProfileTitle, { color: theme.colors.text }]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                    >
+                      {profileGroup.profileName}
                     </Text>
-                    <Text style={[styles.deviceMetaText, { color: theme.colors.textMuted }]}>
-                      PIATTAFORMA: {(device.platform || 'SCONOSCIUTA').toUpperCase()}
-                    </Text>
-                    <Text style={[styles.deviceMetaText, { color: theme.colors.textMuted }]}>
-                      ULTIMO ACCESSO: {formatDeviceTimestamp(device.last_seen_at || device.created_at)}
-                    </Text>
+                  </View>
+
+                  <View style={styles.deviceProfileHeaderRight}>
+                    {profileGroup.isActiveProfile ? (
+                      <View
+                        style={[
+                          styles.deviceBadge,
+                          {
+                            backgroundColor: `${theme.colors.primary}20`,
+                            borderColor: theme.colors.primary,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.deviceBadgeText, { color: theme.colors.primary }]}>
+                          ATTIVO
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    <View
+                      style={[
+                        styles.deviceBadge,
+                        {
+                          backgroundColor: theme.colors.card,
+                          borderColor: theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.deviceBadgeText, { color: theme.colors.textMuted }]}>
+                        {profileGroup.totalCount}
+                      </Text>
+                    </View>
                   </View>
                 </View>
 
-                <View style={styles.deviceActionsRow}>
-                  {!isRevoked ? (
-                    <>
-                      <Pressable
-                        style={[
-                          styles.deviceActionBtn,
-                          {
-                            backgroundColor: theme.colors.card,
-                            borderColor: theme.colors.border,
-                          },
-                        ]}
-                        onPress={() => handleOpenRename(device)}
-                        disabled={isBusy}
-                        accessibilityRole="button"
-                        accessibilityLabel={`RINOMINA ${device.name}`}
-                      >
-                        <Ionicons name="create-outline" size={15} color={theme.colors.text} />
-                        <Text style={[styles.deviceActionBtnText, { color: theme.colors.text }]}>
-                          RINOMINA
-                        </Text>
-                      </Pressable>
+                <View
+                  style={[styles.deviceProfileDivider, { backgroundColor: theme.colors.border }]}
+                />
 
-                      <Pressable
-                        style={[
-                          styles.deviceActionBtn,
-                          {
-                            backgroundColor: `${errorColor}18`,
-                            borderColor: `${errorColor}66`,
-                          },
-                        ]}
-                        onPress={() => handleConfirmRevokeDevice(device, isCurrent)}
-                        disabled={isBusy}
-                        accessibilityRole="button"
-                        accessibilityLabel={`DISCONNETTI ${device.name}`}
+                {/* Tier 2: Platform Sub-groups */}
+                <View style={{ gap: 12 }}>
+                  {profileGroup.platforms.map((platformGroup) => {
+                    const isWebPlatform = platformGroup.key === 'web';
+                    const platformAccent = isWebPlatform
+                      ? '#60A5FA'
+                      : theme.colors.textSecondary || theme.colors.textMuted;
+
+                    return (
+                      <View
+                        key={`${profileGroup.profileId}:${platformGroup.key}`}
+                        style={styles.devicePlatformGroup}
                       >
-                        {busyDeviceId === device.id ? (
-                          <ActivityIndicator size="small" color={errorColor} />
-                        ) : (
-                          <Ionicons name="log-out-outline" size={15} color={errorColor} />
-                        )}
-                        <Text style={[styles.deviceActionBtnText, { color: errorColor }]}>
-                          DISCONNETTI
-                        </Text>
-                      </Pressable>
-                    </>
-                  ) : (
-                    <Pressable
-                      style={[
-                        styles.deviceActionBtn,
-                        {
-                          backgroundColor: `${errorColor}15`,
-                          borderColor: `${errorColor}55`,
-                        },
-                      ]}
-                      onPress={() => handleConfirmDeletePermanent(device)}
-                      disabled={isBusy}
-                      accessibilityRole="button"
-                      accessibilityLabel={`ELIMINA DEFINITIVAMENTE ${device.name}`}
-                    >
-                      {busyDeviceId === device.id ? (
-                        <ActivityIndicator size="small" color={errorColor} />
-                      ) : (
-                        <Ionicons name="trash-outline" size={15} color={errorColor} />
-                      )}
-                      <Text style={[styles.deviceActionBtnText, { color: errorColor }]}>
-                        ELIMINA DEFINITIVAMENTE
-                      </Text>
-                    </Pressable>
-                  )}
+                        <View style={styles.devicePlatformHeader}>
+                          <View style={styles.devicePlatformHeaderLeft}>
+                            <Ionicons name={platformGroup.icon} size={14} color={platformAccent} />
+                            <Text
+                              style={[styles.devicePlatformTitle, { color: platformAccent }]}
+                              numberOfLines={1}
+                              ellipsizeMode="tail"
+                            >
+                              {platformGroup.label}
+                            </Text>
+                          </View>
+                          <Text style={[styles.devicePlatformCount, { color: theme.colors.textMuted }]}>
+                            {platformGroup.devices.length}
+                          </Text>
+                        </View>
+
+                        {/* Tier 3: Individual Device Cards (sorted A->Z by name) */}
+                        <View style={{ gap: 8 }}>
+                          {platformGroup.devices.map((device) => {
+                            const isCurrent = isCurrentSyncDevice(device, currentDeviceId);
+                            const isRevoked = isDeviceRevoked(device);
+                            const isBusy = busyDeviceId === device.id || isBulkBusy;
+
+                            return (
+                              <View
+                                key={device.id}
+                                style={[
+                                  styles.deviceCard,
+                                  {
+                                    backgroundColor: theme.colors.card,
+                                    borderColor: isCurrent
+                                      ? `${theme.colors.primary}99`
+                                      : isWebPlatform && !isRevoked
+                                        ? '#3B82F644'
+                                        : theme.colors.border,
+                                    opacity: isRevoked ? 0.72 : 1,
+                                  },
+                                ]}
+                              >
+                                <View style={styles.deviceCardTop}>
+                                  <View style={styles.deviceInfoCol}>
+                                    <Text
+                                      style={[styles.deviceName, { color: theme.colors.text }]}
+                                      numberOfLines={2}
+                                      ellipsizeMode="tail"
+                                    >
+                                      {device.name || 'DISPOSITIVO SENZA NOME'}
+                                    </Text>
+
+                                    {isCurrent ? (
+                                      <View style={styles.deviceBadgeRow}>
+                                        <View
+                                          style={[
+                                            styles.deviceBadge,
+                                            {
+                                              backgroundColor: `${theme.colors.primary}20`,
+                                              borderColor: theme.colors.primary,
+                                            },
+                                          ]}
+                                        >
+                                          <Text
+                                            style={[
+                                              styles.deviceBadgeText,
+                                              { color: theme.colors.primary },
+                                            ]}
+                                          >
+                                            QUESTO DISPOSITIVO
+                                          </Text>
+                                        </View>
+                                      </View>
+                                    ) : null}
+
+                                    <Text
+                                      style={[styles.deviceMetaText, { color: theme.colors.textMuted }]}
+                                      numberOfLines={1}
+                                      ellipsizeMode="tail"
+                                    >
+                                      SISTEMA: {formatDevicePlatformDetail(device.platform)}
+                                    </Text>
+                                    <Text
+                                      style={[styles.deviceMetaText, { color: theme.colors.textMuted }]}
+                                      numberOfLines={1}
+                                      ellipsizeMode="tail"
+                                    >
+                                      ACCESSO: {formatDeviceTimestamp(device.last_seen_at || device.created_at)}
+                                    </Text>
+                                  </View>
+
+                                  <View
+                                    style={[
+                                      styles.deviceBadge,
+                                      {
+                                        backgroundColor: isRevoked
+                                          ? `${errorColor}18`
+                                          : `${successColor}18`,
+                                        borderColor: isRevoked ? errorColor : successColor,
+                                      },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.deviceBadgeText,
+                                        { color: isRevoked ? errorColor : successColor },
+                                      ]}
+                                    >
+                                      {isRevoked ? 'DISCONNESSO' : 'ATTIVO'}
+                                    </Text>
+                                  </View>
+                                </View>
+
+                                <View style={styles.deviceActionsRow}>
+                                  {!isRevoked ? (
+                                    <>
+                                      <Pressable
+                                        style={[
+                                          styles.deviceActionBtn,
+                                          {
+                                            backgroundColor: theme.colors.surface,
+                                            borderColor: theme.colors.border,
+                                          },
+                                        ]}
+                                        onPress={() => handleOpenRename(device)}
+                                        disabled={isBusy}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`RINOMINA ${device.name}`}
+                                      >
+                                        <Ionicons
+                                          name="create-outline"
+                                          size={15}
+                                          color={theme.colors.text}
+                                        />
+                                        <Text
+                                          style={[
+                                            styles.deviceActionBtnText,
+                                            { color: theme.colors.text },
+                                          ]}
+                                          numberOfLines={1}
+                                          adjustsFontSizeToFit
+                                          minimumFontScale={0.85}
+                                        >
+                                          RINOMINA
+                                        </Text>
+                                      </Pressable>
+
+                                      <Pressable
+                                        style={[
+                                          styles.deviceActionBtn,
+                                          {
+                                            backgroundColor: `${errorColor}18`,
+                                            borderColor: `${errorColor}66`,
+                                          },
+                                        ]}
+                                        onPress={() => handleConfirmRevokeDevice(device, isCurrent)}
+                                        disabled={isBusy}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`DISCONNETTI ${device.name}`}
+                                      >
+                                        {busyDeviceId === device.id ? (
+                                          <ActivityIndicator size="small" color={errorColor} />
+                                        ) : (
+                                          <Ionicons
+                                            name="log-out-outline"
+                                            size={15}
+                                            color={errorColor}
+                                          />
+                                        )}
+                                        <Text
+                                          style={[
+                                            styles.deviceActionBtnText,
+                                            { color: errorColor },
+                                          ]}
+                                          numberOfLines={1}
+                                          adjustsFontSizeToFit
+                                          minimumFontScale={0.85}
+                                        >
+                                          DISCONNETTI
+                                        </Text>
+                                      </Pressable>
+                                    </>
+                                  ) : (
+                                    <Pressable
+                                      style={[
+                                        styles.deviceActionBtn,
+                                        {
+                                          minWidth: 180,
+                                          backgroundColor: `${errorColor}15`,
+                                          borderColor: `${errorColor}55`,
+                                        },
+                                      ]}
+                                      onPress={() => handleConfirmDeletePermanent(device)}
+                                      disabled={isBusy}
+                                      accessibilityRole="button"
+                                      accessibilityLabel={`ELIMINA DEFINITIVAMENTE ${device.name}`}
+                                    >
+                                      {busyDeviceId === device.id ? (
+                                        <ActivityIndicator size="small" color={errorColor} />
+                                      ) : (
+                                        <Ionicons
+                                          name="trash-outline"
+                                          size={15}
+                                          color={errorColor}
+                                        />
+                                      )}
+                                      <Text
+                                        style={[
+                                          styles.deviceActionBtnText,
+                                          { color: errorColor },
+                                        ]}
+                                        numberOfLines={1}
+                                        adjustsFontSizeToFit
+                                        minimumFontScale={0.85}
+                                      >
+                                        ELIMINA DEFINITIVAMENTE
+                                      </Text>
+                                    </Pressable>
+                                  )}
+                                </View>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    );
+                  })}
                 </View>
               </View>
             );
           })}
         </View>
       )}
+
+      {/* Compact Bulk Quick Actions Footer (Only when applicable) */}
+      {counts.activeWeb > 0 || counts.revokedTotal > 0 ? (
+        <View
+          style={[
+            styles.deviceBulkSection,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+            },
+          ]}
+        >
+          <Text style={[styles.deviceSectionTitle, { color: theme.colors.textMuted }]}>
+            AZIONI RAPIDE
+          </Text>
+
+          {counts.activeWeb > 0 ? (
+            <Pressable
+              style={[
+                styles.deviceBulkBtn,
+                {
+                  backgroundColor: `${errorColor}18`,
+                  borderColor: `${errorColor}66`,
+                  opacity: isBulkBusy ? 0.65 : 1,
+                },
+              ]}
+              onPress={handleConfirmRevokeAllWeb}
+              disabled={isBulkBusy}
+              accessibilityRole="button"
+              accessibilityLabel="DISCONNETTI TUTTI GLI ACCESSI WEB"
+            >
+              {isBulkBusy ? (
+                <ActivityIndicator size="small" color={errorColor} />
+              ) : (
+                <Ionicons name="log-out-outline" size={16} color={errorColor} />
+              )}
+              <Text
+                style={[styles.deviceBulkBtnText, { color: errorColor }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
+                DISCONNETTI TUTTI GLI ACCESSI WEB ({counts.activeWeb})
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {counts.revokedTotal > 0 ? (
+            <Pressable
+              style={[
+                styles.deviceBulkBtn,
+                {
+                  backgroundColor: theme.colors.card,
+                  borderColor: `${errorColor}55`,
+                  opacity: isBulkBusy ? 0.65 : 1,
+                },
+              ]}
+              onPress={handleConfirmPurgeRevoked}
+              disabled={isBulkBusy}
+              accessibilityRole="button"
+              accessibilityLabel="PULISCI DISCONNESSI"
+            >
+              <Ionicons name="trash-outline" size={16} color={errorColor} />
+              <Text
+                style={[styles.deviceBulkBtnText, { color: errorColor }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
+                PULISCI DISCONNESSI ({counts.revokedTotal})
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
 
       {/* Custom OLED Rename Modal (Uncontrolled IME-safe TextInput) */}
       <Modal
@@ -883,9 +891,13 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             onPress={(e) => e.stopPropagation()}
           >
             <View style={styles.syncModalHeader}>
-              <View style={styles.syncModalTitleRow}>
+              <View style={[styles.syncModalTitleRow, { flex: 1, minWidth: 0 }]}>
                 <Ionicons name="create-outline" size={18} color={theme.colors.primary} />
-                <Text style={[styles.syncModalTitle, { color: theme.colors.text }]}>
+                <Text
+                  style={[styles.syncModalTitle, { color: theme.colors.text, flexShrink: 1 }]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
                   RINOMINA DISPOSITIVO
                 </Text>
               </View>
@@ -968,7 +980,10 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
                 accessibilityRole="button"
                 accessibilityLabel="ANNULLA RINOMINA"
               >
-                <Text style={[styles.syncBtnText, { color: theme.colors.text }]}>
+                <Text
+                  style={[styles.syncBtnText, { color: theme.colors.text, flexShrink: 1 }]}
+                  numberOfLines={1}
+                >
                   ANNULLA
                 </Text>
               </Pressable>
@@ -993,7 +1008,10 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
                 ) : (
                   <>
                     <Ionicons name="checkmark-circle-outline" size={16} color={primaryContrast} />
-                    <Text style={[styles.syncBtnText, { color: primaryContrast }]}>
+                    <Text
+                      style={[styles.syncBtnText, { color: primaryContrast, flexShrink: 1 }]}
+                      numberOfLines={1}
+                    >
                       SALVA
                     </Text>
                   </>

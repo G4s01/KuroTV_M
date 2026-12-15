@@ -14,7 +14,7 @@ export const RETENTION_STEPS: StepItem<HistoryRetentionDays>[] = [
   {
     label: 'OFF',
     value: -1,
-    description: "CRONOLOGIA DISATTIVATA (NASCOSTA DALL'APP E DALLA BARRA DI NAVIGAZIONE)",
+    description: "CRONOLOGIA DISATTIVATA (NASCOSTA DAI TAB; RIPRENDI A GUARDARE RESTA SEMPRE ATTIVO)",
   },
   {
     label: '30GG',

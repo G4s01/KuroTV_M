@@ -2112,21 +2112,23 @@ class SyncManagerClass {
     };
     AppStorage.recordSyncMutation('watchProgress', watchProgressItem);
 
-    const historyItem: WatchHistoryItem = {
-      animeId: p.animeId,
-      title: p.animeTitle || p.title || 'Anime',
-      thumbnail: p.thumbnail || '',
-      episodeId: p.episodeId || '',
-      episodeNumber: p.episodeNumber,
-      position: p.currentTime,
-      duration: p.duration,
-      progressPercent: percentage,
-      isCompleted,
-      updatedAt: now,
-      dataId: p.dataId,
-      serverId: p.serverId,
-    };
-    AppStorage.recordSyncMutation('watchHistory', historyItem);
+    if (AppStorage.isHistoryEnabled()) {
+      const historyItem: WatchHistoryItem = {
+        animeId: p.animeId,
+        title: p.animeTitle || p.title || 'Anime',
+        thumbnail: p.thumbnail || '',
+        episodeId: p.episodeId || '',
+        episodeNumber: p.episodeNumber,
+        position: p.currentTime,
+        duration: p.duration,
+        progressPercent: percentage,
+        isCompleted,
+        updatedAt: now,
+        dataId: p.dataId,
+        serverId: p.serverId,
+      };
+      AppStorage.recordSyncMutation('watchHistory', historyItem);
+    }
 
     const isConcluded = Boolean(isCompleted && !p.nextEpisode && !p.isOngoing);
     if (isConcluded) {
