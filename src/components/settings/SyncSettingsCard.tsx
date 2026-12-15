@@ -46,7 +46,10 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
   const [isAuthorizeTvModalOpen, setIsAuthorizeTvModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isDisconnectConfirmOpen, setIsDisconnectConfirmOpen] = useState(false);
-  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    text: string;
+    tone: 'success' | 'warning' | 'error';
+  } | null>(null);
 
   const primaryContrast = getContrastTextColor(theme.colors.primary);
   const warningColor = theme.colors.warning || '#F59E0B';
@@ -85,13 +88,17 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
     const res = await SyncManager.performFullSync(undefined, false, { manual: true });
     if (res.ok) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      setSyncFeedback(
-        `SINCRONIZZAZIONE COMPLETATA (+${res.upserts} AGGIORNATI, -${res.deletions} RIMOSSI)`
-      );
+      setSyncFeedback({
+        text: `SINCRONIZZAZIONE COMPLETATA (+${res.upserts} AGGIORNATI, -${res.deletions} RIMOSSI)`,
+        tone: 'success',
+      });
       setTimeout(() => setSyncFeedback(null), 3500);
     } else {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      setSyncFeedback(res.error || 'ERRORE DI SINCRONIZZAZIONE');
+      setSyncFeedback({
+        text: res.error || 'ERRORE DI SINCRONIZZAZIONE',
+        tone: res.isProxyBlocked ? 'warning' : 'error',
+      });
       setTimeout(() => setSyncFeedback(null), 4000);
     }
   };
@@ -347,20 +354,36 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
 
           {/* Feedback or error notice */}
           {syncFeedback ? (
-            <View
-              style={[
-                styles.syncNoticeBox,
-                {
-                  backgroundColor: `${theme.colors.primary}18`,
-                  borderColor: theme.colors.primary,
-                },
-              ]}
-            >
-              <Ionicons name="information-circle" size={15} color={theme.colors.primary} />
-              <Text style={[styles.syncNoticeText, { color: theme.colors.primary }]}>
-                {syncFeedback}
-              </Text>
-            </View>
+            (() => {
+              const feedbackColor =
+                syncFeedback.tone === 'success'
+                  ? successColor
+                  : syncFeedback.tone === 'warning'
+                    ? warningColor
+                    : errorColor;
+              const feedbackIcon =
+                syncFeedback.tone === 'success'
+                  ? 'checkmark-circle'
+                  : syncFeedback.tone === 'warning'
+                    ? 'cloud-offline-outline'
+                    : 'alert-circle';
+              return (
+                <View
+                  style={[
+                    styles.syncNoticeBox,
+                    {
+                      backgroundColor: `${feedbackColor}18`,
+                      borderColor: feedbackColor,
+                    },
+                  ]}
+                >
+                  <Ionicons name={feedbackIcon} size={15} color={feedbackColor} />
+                  <Text style={[styles.syncNoticeText, { color: feedbackColor }]}>
+                    {syncFeedback.text}
+                  </Text>
+                </View>
+              );
+            })()
           ) : syncStatus.lastError && !syncStatus.isErrorDismissed ? (
             <View
               style={[
@@ -581,7 +604,10 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
         theme={theme}
         onClose={() => setIsProfileModalOpen(false)}
         onProfileSelected={(p) => {
-          setSyncFeedback(`PROFILO ATTIVO: ${p.name.toUpperCase()}`);
+          setSyncFeedback({
+            text: `PROFILO ATTIVO: ${p.name.toUpperCase()}`,
+            tone: 'success',
+          });
           setTimeout(() => setSyncFeedback(null), 3500);
         }}
         onProposeLogin={() => {
