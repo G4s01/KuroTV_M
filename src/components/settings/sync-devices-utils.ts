@@ -78,6 +78,18 @@ export function isCurrentSyncDevice(device: DeviceItem, currentDeviceId?: string
   return Boolean(device.is_current || (normalizedCurrent && device.id === normalizedCurrent));
 }
 
+/**
+ * Returns all active (non-revoked) devices across all profiles excluding the current device.
+ */
+export function getOtherActiveDevices(
+  devices: DeviceItem[],
+  currentDeviceId?: string
+): DeviceItem[] {
+  return devices.filter(
+    (device) => !isDeviceRevoked(device) && !isCurrentSyncDevice(device, currentDeviceId)
+  );
+}
+
 export function getDeviceTypeLabel(deviceType: string): string {
   const normalized = (deviceType || '').trim().toLowerCase();
   if (normalized === 'web') return 'WEB';

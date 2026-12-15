@@ -82,7 +82,7 @@ function RootNavigation() {
         if (Platform.OS === 'android' && !isPlayerRouteRef.current) {
           applyNavBarVisibility(AppStorage.getNavBarMode());
         }
-        if (SyncManager.isConnected()) {
+        if (SyncManager.isConnected() && !SyncManager.isBackgroundSyncSuppressed()) {
           SyncManager.pullDelta().catch(() => {});
           SyncManager.startPeriodicSync(60000);
         }
@@ -122,6 +122,12 @@ function RootNavigation() {
     title: string;
     message: string;
   } | null>(null);
+  const [proxyBlockPrompt, setProxyBlockPrompt] = React.useState<{
+    visible: boolean;
+    title: string;
+    message: string;
+  } | null>(null);
+  const hasShownProxyBlockPromptRef = React.useRef(false);
   const [isConnectModalOpen, setIsConnectModalOpen] = React.useState(false);
   const [deepLinkPrompt, setDeepLinkPrompt] = React.useState<{
     type: 'pair' | 'connect';
@@ -130,10 +136,10 @@ function RootNavigation() {
     onConfirm: () => void;
   } | null>(null);
 
-  // Initial KuroSync delta pull on app startup with automated retry feedback & auto-logout
+  // Initial KuroSync delta pull on app startup with automated retry feedback & safe error handling
   React.useEffect(() => {
     const syncTimer = setTimeout(async () => {
-      if (!SyncManager.isConnected()) return;
+      if (!SyncManager.isConnected() || SyncManager.isBackgroundSyncSuppressed()) return;
 
       const res = await SyncManager.performFullSyncWithRetries(2, (attempt, max) => {
         setStartupSyncFeedback(`Connessione a KuroSync... (tentativo ${attempt} di ${max})`);
@@ -149,6 +155,14 @@ function RootNavigation() {
           title: 'SESSIONE KUROSYNC SCADUTA',
           message:
             'La sessione o il token di KuroSync è scaduto o non è più valido. Vuoi accedere nuovamente?',
+        });
+      } else if (res.isProxyBlocked && !hasShownProxyBlockPromptRef.current) {
+        hasShownProxyBlockPromptRef.current = true;
+        setProxyBlockPrompt({
+          visible: true,
+          title: 'CONNESSIONE KUROSYNC BLOCCATA',
+          message:
+            "Il server o Cloudflare ha rifiutato l'accesso (es. VPN attiva o IP estero bloccato). Credenziali e modifiche locali restano al sicuro.\n\nPuoi ignorare per questa sessione o mettere in pausa la sincronizzazione.",
         });
       }
     }, 1500);
@@ -388,6 +402,7 @@ function RootNavigation() {
       <UpdateModal
         hasBlockingModal={Boolean(
           connectionFailurePrompt?.visible ||
+          proxyBlockPrompt?.visible ||
           isConnectModalOpen ||
           deepLinkPrompt ||
           syncAlert?.visible
@@ -396,6 +411,7 @@ function RootNavigation() {
       <BatteryOptimizationModal
         hasBlockingModal={Boolean(
           connectionFailurePrompt?.visible ||
+          proxyBlockPrompt?.visible ||
           isConnectModalOpen ||
           deepLinkPrompt ||
           syncAlert?.visible
@@ -434,9 +450,29 @@ function RootNavigation() {
           onCancel={() => setConnectionFailurePrompt(null)}
         />
       )}
+      {proxyBlockPrompt?.visible && (
+        <ConfirmModal
+          visible={proxyBlockPrompt.visible}
+          title={proxyBlockPrompt.title}
+          message={proxyBlockPrompt.message}
+          icon="shield-outline"
+          iconColor={theme.colors.warning || '#F59E0B'}
+          confirmText="PAUSA SYNC"
+          cancelText="IGNORA"
+          confirmColor={theme.colors.warning || '#F59E0B'}
+          onConfirm={() => {
+            setProxyBlockPrompt(null);
+            SyncManager.setPaused(true);
+          }}
+          onCancel={() => {
+            setProxyBlockPrompt(null);
+            SyncManager.dismissError();
+          }}
+        />
+      )}
       <SyncConnectModal
         visible={isConnectModalOpen}
-        initialTab="qr"
+        initialTab="choose"
         theme={theme}
         onClose={() => setIsConnectModalOpen(false)}
         onSuccess={() => setIsConnectModalOpen(false)}

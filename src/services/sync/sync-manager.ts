@@ -1,5 +1,5 @@
 import { AppStorage, StorageKeys } from '../storage/app-storage';
-import { KuroSyncClient } from './client';
+import { KuroSyncClient, KuroSyncHttpError } from './client';
 import { mergeLocalAndRemote } from './merge';
 import { getDeviceName } from './device-info';
 import {
@@ -38,29 +38,110 @@ import type { SaveProgressPayload } from '../storage/app-storage';
 export const DEFAULT_SYNC_SERVER_URL = '';
 export const KUROSYNC_GITHUB_REPO_URL = 'https://github.com/G4s01/KuroTV_S';
 
+export type SyncErrorKind = 'auth' | 'proxy_blocked' | 'network' | null;
+
 export interface SyncStatus {
   isConnected: boolean;
+  isPaused: boolean;
   isSyncing: boolean;
   serverUrl: string;
   profileName: string;
   profileId: string;
   lastSyncTime: number | null;
   lastError: string | null;
+  lastErrorKind: SyncErrorKind;
+  isErrorDismissed: boolean;
+  isAutoSyncSuppressed: boolean;
   pendingCount: number;
 }
 
-export function isSyncAuthError(err?: string | null, status?: number): boolean {
-  if (status === 401 || status === 403) return true;
-  if (!err) return false;
-  const lower = err.toLowerCase();
+function extractSyncErrorDetails(
+  err?: unknown,
+  status?: number,
+  meta?: { isProxyBlock?: boolean; isHtmlResponse?: boolean }
+): {
+  message: string;
+  status?: number;
+  isProxyBlock: boolean;
+  isHtmlResponse: boolean;
+} {
+  const message =
+    typeof err === 'string'
+      ? err
+      : err && typeof err === 'object' && 'message' in err
+        ? String((err as any).message || '')
+        : '';
+  const effectiveStatus =
+    typeof status === 'number'
+      ? status
+      : err && typeof err === 'object' && typeof (err as any).status === 'number'
+        ? (err as any).status
+        : undefined;
+  const isProxyBlock = Boolean(
+    meta?.isProxyBlock ||
+      (err &&
+        typeof err === 'object' &&
+        ((err as any).isProxyBlock || err instanceof KuroSyncHttpError && err.isProxyBlock))
+  );
+  const isHtmlResponse = Boolean(
+    meta?.isHtmlResponse ||
+      (err &&
+        typeof err === 'object' &&
+        ((err as any).isHtmlResponse || err instanceof KuroSyncHttpError && err.isHtmlResponse))
+  );
+  return {
+    message,
+    status: effectiveStatus,
+    isProxyBlock,
+    isHtmlResponse,
+  };
+}
+
+export function isSyncProxyBlockError(
+  err?: unknown,
+  status?: number,
+  meta?: { isProxyBlock?: boolean; isHtmlResponse?: boolean }
+): boolean {
+  const info = extractSyncErrorDetails(err, status, meta);
+  if (info.isProxyBlock || info.isHtmlResponse) return true;
+  if (info.status === 403) return true;
+  if (!info.message) return false;
+  return /cloudflare|error code:\s*1020|attention required|you have been blocked|accesso bloccato|\b403\b|\bforbidden\b/i.test(
+    info.message
+  );
+}
+
+export function isSyncAuthError(
+  err?: unknown,
+  status?: number,
+  meta?: { isProxyBlock?: boolean; isHtmlResponse?: boolean }
+): boolean {
+  const info = extractSyncErrorDetails(err, status, meta);
+  // Cloudflare, reverse proxy, HTML blocks, and HTTP 403 must never trigger destructive token logout
+  if (info.isProxyBlock || info.isHtmlResponse) return false;
+  if (info.status === 403) return false;
+  if (isSyncProxyBlockError(err, info.status, meta)) return false;
+  if (info.status === 401) return true;
+  if (!info.message) return false;
+  const lower = info.message.toLowerCase();
   return (
     lower.includes('401') ||
-    lower.includes('403') ||
     lower.includes('unauthorized') ||
-    lower.includes('forbidden') ||
     lower.includes('token non valido') ||
+    lower.includes('token non autorizzato') ||
+    lower.includes('invalid or revoked token') ||
     lower.includes('sessione scaduta')
   );
+}
+
+export function classifySyncError(
+  err?: unknown,
+  status?: number,
+  meta?: { isProxyBlock?: boolean; isHtmlResponse?: boolean }
+): SyncErrorKind {
+  if (isSyncProxyBlockError(err, status, meta)) return 'proxy_blocked';
+  if (isSyncAuthError(err, status, meta)) return 'auth';
+  return 'network';
 }
 
 export { parseKuroSyncDeepLink, type ParsedKuroSyncDeepLink };
@@ -202,7 +283,11 @@ class SyncManagerClass {
   private client: KuroSyncClient;
   private isSyncing = false;
   private lastError: string | null = null;
+  private lastErrorKind: SyncErrorKind = null;
+  private isErrorDismissed = false;
+  private isAutoSyncSuppressed = false;
   private lastSwitchStatus: number | undefined = undefined;
+  private lastSwitchErrorKind: SyncErrorKind = null;
   private listeners = new Set<(status: SyncStatus) => void>();
   private lastKnownServerUrl = '';
 
@@ -249,18 +334,22 @@ class SyncManagerClass {
       ) {
         return;
       }
+      if (this.isConnected() && this.isBackgroundSyncSuppressed()) {
+        this.notify();
+        return;
+      }
       this.scheduleAutoSync(1500);
     });
   }
 
   scheduleAutoSync(delayMs = 1500): void {
-    if (!this.isConnected()) return;
+    if (!this.isConnected() || this.isBackgroundSyncSuppressed()) return;
     if (this.autoSyncTimer) {
       clearTimeout(this.autoSyncTimer);
     }
     this.autoSyncTimer = setTimeout(() => {
       this.autoSyncTimer = null;
-      if (this.isConnected() && !this.isSyncing) {
+      if (this.isConnected() && !this.isBackgroundSyncSuppressed() && !this.isSyncing) {
         this.pushPending(false).catch(() => {});
       }
     }, delayMs);
@@ -275,8 +364,9 @@ class SyncManagerClass {
 
   startPeriodicSync(intervalMs = 60000): void {
     this.stopPeriodicSync();
+    if (!this.isConnected() || this.isBackgroundSyncSuppressed()) return;
     this.periodicSyncTimer = setInterval(() => {
-      if (this.isConnected() && !this.isSyncing) {
+      if (this.isConnected() && !this.isBackgroundSyncSuppressed() && !this.isSyncing) {
         this.pullDelta().catch(() => {});
       }
     }, intervalMs);
@@ -287,6 +377,52 @@ class SyncManagerClass {
       clearInterval(this.periodicSyncTimer);
       this.periodicSyncTimer = null;
     }
+  }
+
+  isPaused(): boolean {
+    return AppStorage.isSyncPaused();
+  }
+
+  isBackgroundSyncSuppressed(): boolean {
+    return this.isPaused() || this.isAutoSyncSuppressed;
+  }
+
+  setPaused(paused: boolean): void {
+    const next = Boolean(paused);
+    AppStorage.setSyncPaused(next);
+    if (next) {
+      this.cancelAutoSync();
+      this.stopPeriodicSync();
+      this.isErrorDismissed = true;
+      this.notify();
+      return;
+    }
+
+    this.isAutoSyncSuppressed = false;
+    this.isErrorDismissed = false;
+    this.lastError = null;
+    this.lastErrorKind = null;
+    this.notify();
+
+    if (this.isConnected()) {
+      this.performFullSync(undefined, false, { manual: true })
+        .then((res) => {
+          if (res.ok) {
+            this.startPeriodicSync(60000);
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  dismissError(): void {
+    this.isErrorDismissed = true;
+    if (this.lastErrorKind === 'proxy_blocked' || this.lastErrorKind === 'network') {
+      this.isAutoSyncSuppressed = true;
+      this.cancelAutoSync();
+      this.stopPeriodicSync();
+    }
+    this.notify();
   }
 
   private persistServerUrl(url: string): void {
@@ -382,14 +518,20 @@ class SyncManagerClass {
       serverUrl.length > 0
     );
 
+    const isPaused = this.isPaused();
+
     return {
       isConnected,
+      isPaused,
       isSyncing: this.isSyncing,
       serverUrl,
       profileName,
       profileId,
       lastSyncTime,
       lastError: this.lastError,
+      lastErrorKind: this.lastErrorKind,
+      isErrorDismissed: this.isErrorDismissed,
+      isAutoSyncSuppressed: this.isAutoSyncSuppressed,
       pendingCount,
     };
   }
@@ -637,13 +779,17 @@ class SyncManagerClass {
       AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, profileId);
       AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeName);
       AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
+      AppStorage.setSyncPaused(false);
+      this.isAutoSyncSuppressed = false;
+      this.isErrorDismissed = false;
+      this.lastErrorKind = null;
       this.resetLastSyncTimestamp(profileId);
       MalAuthService.handleSyncScopeChanged();
       MalSyncService.handleSyncScopeChanged();
 
       // Trigger initial full sync
-      const syncRes = await this.performFullSync(0, true);
-      if (!syncRes.ok && syncRes.error && (syncRes.error.includes('401') || syncRes.error.toLowerCase().includes('unauthorized'))) {
+      const syncRes = await this.performFullSync(0, true, { manual: true });
+      if (!syncRes.ok && (syncRes.errorKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status))) {
         AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
         AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
         AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
@@ -653,9 +799,10 @@ class SyncManagerClass {
         MalAuthService.handleSyncScopeChanged();
         MalSyncService.handleSyncScopeChanged();
         this.isSyncing = false;
-        this.lastError = syncRes.error;
+        this.lastError = syncRes.error || 'Autenticazione fallita';
+        this.lastErrorKind = 'auth';
         this.notify();
-        return { ok: false, message: syncRes.error };
+        return { ok: false, message: this.lastError };
       }
 
       this.isSyncing = false;
@@ -797,13 +944,17 @@ class SyncManagerClass {
       if (activeProfileId) AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, activeProfileId);
       if (activeProfileName) AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeProfileName);
       AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
+      AppStorage.setSyncPaused(false);
+      this.isAutoSyncSuppressed = false;
+      this.isErrorDismissed = false;
+      this.lastErrorKind = null;
       this.resetLastSyncTimestamp(activeProfileId);
       MalAuthService.handleSyncScopeChanged();
       MalSyncService.handleSyncScopeChanged();
 
       // Trigger initial full sync
-      const syncRes = await this.performFullSync(0, true);
-      if (!syncRes.ok && syncRes.error && (syncRes.error.includes('401') || syncRes.error.toLowerCase().includes('unauthorized'))) {
+      const syncRes = await this.performFullSync(0, true, { manual: true });
+      if (!syncRes.ok && (syncRes.errorKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status))) {
         AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
         AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
         AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
@@ -813,9 +964,10 @@ class SyncManagerClass {
         MalAuthService.handleSyncScopeChanged();
         MalSyncService.handleSyncScopeChanged();
         this.isSyncing = false;
-        this.lastError = syncRes.error;
+        this.lastError = syncRes.error || 'Autenticazione fallita';
+        this.lastErrorKind = 'auth';
         this.notify();
-        return { ok: false, message: syncRes.error };
+        return { ok: false, message: this.lastError };
       }
 
       this.isSyncing = false;
@@ -897,6 +1049,10 @@ class SyncManagerClass {
       AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, activeProfileId);
       AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeProfileName);
       AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
+      AppStorage.setSyncPaused(false);
+      this.isAutoSyncSuppressed = false;
+      this.isErrorDismissed = false;
+      this.lastErrorKind = null;
       this.resetLastSyncTimestamp(activeProfileId);
       MalAuthService.handleSyncScopeChanged();
       MalSyncService.handleSyncScopeChanged();
@@ -904,8 +1060,8 @@ class SyncManagerClass {
       this.client.setDeviceToken(token);
 
       // Initial full sync with pullDelta(0)
-      const syncRes = await this.performFullSync(0, true);
-      if (!syncRes.ok && syncRes.error && (syncRes.error.includes('401') || syncRes.error.toLowerCase().includes('unauthorized'))) {
+      const syncRes = await this.performFullSync(0, true, { manual: true });
+      if (!syncRes.ok && (syncRes.errorKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status))) {
         AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
         AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
         AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
@@ -915,9 +1071,10 @@ class SyncManagerClass {
         MalAuthService.handleSyncScopeChanged();
         MalSyncService.handleSyncScopeChanged();
         this.isSyncing = false;
-        this.lastError = syncRes.error;
+        this.lastError = syncRes.error || 'Autenticazione fallita';
+        this.lastErrorKind = 'auth';
         this.notify();
-        return { ok: false, message: syncRes.error };
+        return { ok: false, message: this.lastError };
       }
 
       this.isSyncing = false;
@@ -995,6 +1152,10 @@ class SyncManagerClass {
       if (activeProfileId) AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, activeProfileId);
       if (activeProfileName) AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeProfileName);
       AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
+      AppStorage.setSyncPaused(false);
+      this.isAutoSyncSuppressed = false;
+      this.isErrorDismissed = false;
+      this.lastErrorKind = null;
       this.resetLastSyncTimestamp(activeProfileId);
       MalAuthService.handleSyncScopeChanged();
       MalSyncService.handleSyncScopeChanged();
@@ -1002,8 +1163,8 @@ class SyncManagerClass {
       this.client.setDeviceToken(token);
 
       // Initial full sync
-      const syncRes = await this.performFullSync(0, true);
-      if (!syncRes.ok && isSyncAuthError(syncRes.error, (syncRes as any).status)) {
+      const syncRes = await this.performFullSync(0, true, { manual: true });
+      if (!syncRes.ok && (syncRes.errorKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status))) {
         AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
         AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
         AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
@@ -1014,6 +1175,7 @@ class SyncManagerClass {
         MalSyncService.handleSyncScopeChanged();
         this.isSyncing = false;
         this.lastError = syncRes.error || 'Autenticazione fallita';
+        this.lastErrorKind = 'auth';
         this.notify();
         return { ok: false, message: this.lastError };
       }
@@ -1052,12 +1214,16 @@ class SyncManagerClass {
       AppStorage.clearKnownTombstones();
       AppStorage.remove(StorageKeys.SYNC_LAST_TIME);
       AppStorage.remove(StorageKeys.SYNC_IS_ENABLED);
+      AppStorage.remove(StorageKeys.SYNC_IS_PAUSED);
       AppStorage.remove('sync.master_password');
       AppStorage.clearPendingSyncMutations();
       AppStorage.clearPendingSyncDeletions();
 
       this.client.setDeviceToken(undefined);
       this.lastError = null;
+      this.lastErrorKind = null;
+      this.isErrorDismissed = false;
+      this.isAutoSyncSuppressed = false;
       this.isSyncing = false;
       MalAuthService.handleSyncScopeChanged();
       MalSyncService.handleSyncScopeChanged();
@@ -1077,8 +1243,8 @@ class SyncManagerClass {
 
   /**
    * Retrieves profiles with automated retries and visual feedback.
-   * In case of persistent failure, automatically logs out and signals the caller
-   * to propose a re-login (QR or manual).
+   * Logs out only on genuine KuroTV_S authentication failures (401 JSON),
+   * never on Cloudflare/proxy blocks (403/HTML) or offline errors.
    */
   async listProfilesWithRetries(
     maxRetries = 2,
@@ -1088,6 +1254,8 @@ class SyncManagerClass {
     profiles: ProfileItem[];
     error?: string;
     wasLoggedOut?: boolean;
+    isProxyBlocked?: boolean;
+    errorKind?: SyncErrorKind;
   }> {
     if (!this.isConnected()) {
       return { ok: false, profiles: [], error: 'KuroSync non collegato' };
@@ -1097,44 +1265,78 @@ class SyncManagerClass {
 
     let lastError = '';
     let lastStatus: number | undefined;
+    let lastErrorKind: SyncErrorKind = 'network';
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
         if (onRetry) {
           onRetry(attempt, maxRetries, lastError);
         }
         this.lastError = `Tentativo ${attempt}/${maxRetries}: ${lastError}`;
+        this.lastErrorKind = lastErrorKind;
+        this.isErrorDismissed = false;
         this.notify();
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
       try {
         const profiles = await this.client.listProfiles();
         this.lastError = null;
+        this.lastErrorKind = null;
+        this.isErrorDismissed = false;
+        this.isAutoSyncSuppressed = false;
         this.notify();
         return { ok: true, profiles };
       } catch (err: any) {
         lastError = err?.message || 'Impossibile recuperare i profili';
         lastStatus = err?.status;
-        if (isSyncAuthError(lastError, lastStatus)) {
+        lastErrorKind = classifySyncError(err, lastStatus);
+        if (lastErrorKind === 'auth' || lastErrorKind === 'proxy_blocked') {
           break;
         }
       }
     }
 
-    if (isSyncAuthError(lastError, lastStatus)) {
+    if (lastErrorKind === 'proxy_blocked') {
+      this.isAutoSyncSuppressed = true;
+      this.cancelAutoSync();
+      this.stopPeriodicSync();
+      this.lastError = lastError;
+      this.lastErrorKind = 'proxy_blocked';
+      this.isErrorDismissed = false;
+      this.notify();
+      return {
+        ok: false,
+        profiles: [],
+        error: lastError,
+        wasLoggedOut: false,
+        isProxyBlocked: true,
+        errorKind: 'proxy_blocked',
+      };
+    }
+
+    if (lastErrorKind === 'auth') {
       await this.disconnect();
       return {
         ok: false,
         profiles: [],
         error: lastError || 'Sessione o token KuroSync non autorizzati',
         wasLoggedOut: true,
+        isProxyBlocked: false,
+        errorKind: 'auth',
       };
     }
+
+    this.lastError = lastError || 'Connessione a KuroSync fallita dopo diversi tentativi';
+    this.lastErrorKind = 'network';
+    this.isErrorDismissed = false;
+    this.notify();
 
     return {
       ok: false,
       profiles: [],
-      error: lastError || 'Connessione a KuroSync fallita dopo diversi tentativi',
+      error: this.lastError,
       wasLoggedOut: false,
+      isProxyBlocked: false,
+      errorKind: 'network',
     };
   }
 
@@ -1146,7 +1348,10 @@ class SyncManagerClass {
     try {
       this.isSyncing = true;
       this.lastError = null;
+      this.lastErrorKind = null;
+      this.isErrorDismissed = false;
       this.lastSwitchStatus = undefined;
+      this.lastSwitchErrorKind = null;
       this.notify();
 
       this.cancelAutoSync();
@@ -1275,12 +1480,24 @@ class SyncManagerClass {
       MalSyncService.handleSyncScopeChanged();
 
       this.isSyncing = false;
+      this.lastError = null;
+      this.lastErrorKind = null;
+      this.isErrorDismissed = false;
+      this.isAutoSyncSuppressed = false;
       this.notify();
       return true;
     } catch (err: any) {
       this.isSyncing = false;
       this.lastSwitchStatus = typeof err?.status === 'number' ? err.status : undefined;
+      this.lastSwitchErrorKind = classifySyncError(err, this.lastSwitchStatus);
       this.lastError = err?.message || 'Cambio profilo fallito';
+      this.lastErrorKind = this.lastSwitchErrorKind;
+      this.isErrorDismissed = false;
+      if (this.lastSwitchErrorKind === 'proxy_blocked') {
+        this.isAutoSyncSuppressed = true;
+        this.cancelAutoSync();
+        this.stopPeriodicSync();
+      }
       this.notify();
       return false;
     }
@@ -1288,7 +1505,8 @@ class SyncManagerClass {
 
   /**
    * Switches profile with automated retries and visual feedback.
-   * Logs out only on explicit authentication errors (401/403), preserving local credentials on offline/500 failures.
+   * Logs out only on genuine KuroTV_S authentication errors (401 JSON),
+   * preserving local credentials on Cloudflare/proxy blocks (403/HTML) and offline/500 failures.
    */
   async switchProfileWithRetries(
     profileId: string,
@@ -1299,6 +1517,8 @@ class SyncManagerClass {
     ok: boolean;
     error?: string;
     wasLoggedOut?: boolean;
+    isProxyBlocked?: boolean;
+    errorKind?: SyncErrorKind;
   }> {
     if (!this.isConnected() || !profileId) {
       return { ok: false, error: 'KuroSync non collegato o profilo non valido' };
@@ -1306,12 +1526,15 @@ class SyncManagerClass {
 
     let lastError = '';
     let lastStatus: number | undefined;
+    let lastErrorKind: SyncErrorKind = 'network';
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
         if (onRetry) {
           onRetry(attempt, maxRetries, lastError);
         }
         this.lastError = `Tentativo ${attempt}/${maxRetries}: ${lastError}`;
+        this.lastErrorKind = lastErrorKind;
+        this.isErrorDismissed = false;
         this.notify();
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
@@ -1321,17 +1544,30 @@ class SyncManagerClass {
       }
       lastError = this.getStatus().lastError || 'Passaggio al profilo fallito';
       lastStatus = this.lastSwitchStatus;
-      if (isSyncAuthError(lastError, lastStatus)) {
+      lastErrorKind = this.lastSwitchErrorKind || classifySyncError(lastError, lastStatus);
+      if (lastErrorKind === 'auth' || lastErrorKind === 'proxy_blocked') {
         break;
       }
     }
 
-    if (isSyncAuthError(lastError, lastStatus)) {
+    if (lastErrorKind === 'proxy_blocked') {
+      return {
+        ok: false,
+        error: lastError,
+        wasLoggedOut: false,
+        isProxyBlocked: true,
+        errorKind: 'proxy_blocked',
+      };
+    }
+
+    if (lastErrorKind === 'auth') {
       await this.disconnect();
       return {
         ok: false,
         error: lastError || 'Sessione o token KuroSync non autorizzati',
         wasLoggedOut: true,
+        isProxyBlocked: false,
+        errorKind: 'auth',
       };
     }
 
@@ -1339,6 +1575,8 @@ class SyncManagerClass {
       ok: false,
       error: lastError || 'Passaggio al profilo fallito dopo diversi tentativi',
       wasLoggedOut: false,
+      isProxyBlocked: false,
+      errorKind: 'network',
     };
   }
 
@@ -1346,14 +1584,31 @@ class SyncManagerClass {
     err: any,
     fallbackMessage: string,
     allowLogout = true
-  ): Promise<{ error: string; status?: number; wasLoggedOut: boolean }> {
+  ): Promise<{
+    error: string;
+    status?: number;
+    errorKind: SyncErrorKind;
+    isProxyBlocked: boolean;
+    wasLoggedOut: boolean;
+  }> {
     const status = typeof err?.status === 'number' ? err.status : undefined;
     const error = err?.message || fallbackMessage;
-    if (allowLogout && isSyncAuthError(error, status)) {
-      await this.disconnect();
-      return { error, status, wasLoggedOut: true };
+    const errorKind = classifySyncError(err, status);
+    if (errorKind === 'proxy_blocked') {
+      this.isAutoSyncSuppressed = true;
+      this.cancelAutoSync();
+      this.stopPeriodicSync();
+      this.lastError = error;
+      this.lastErrorKind = 'proxy_blocked';
+      this.isErrorDismissed = false;
+      this.notify();
+      return { error, status, errorKind, isProxyBlocked: true, wasLoggedOut: false };
     }
-    return { error, status, wasLoggedOut: false };
+    if (allowLogout && errorKind === 'auth') {
+      await this.disconnect();
+      return { error, status, errorKind, isProxyBlocked: false, wasLoggedOut: true };
+    }
+    return { error, status, errorKind, isProxyBlocked: false, wasLoggedOut: false };
   }
 
   async createProfile(
@@ -1365,6 +1620,8 @@ class SyncManagerClass {
     error?: string;
     status?: number;
     wasLoggedOut?: boolean;
+    isProxyBlocked?: boolean;
+    errorKind?: SyncErrorKind;
   }> {
     const trimmedName = (req.name || '').trim();
     if (!trimmedName) {
@@ -1390,6 +1647,8 @@ class SyncManagerClass {
         ...(req.avatarColor ? { avatarColor: req.avatarColor } : {}),
       });
       this.lastError = null;
+      this.lastErrorKind = null;
+      this.isErrorDismissed = false;
       this.notify();
       return { ok: true, profile: res.profile };
     } catch (err: any) {
@@ -1399,6 +1658,8 @@ class SyncManagerClass {
         !explicitToken
       );
       this.lastError = handled.error;
+      this.lastErrorKind = handled.errorKind;
+      this.isErrorDismissed = false;
       this.notify();
       return { ok: false, ...handled };
     }
@@ -1413,6 +1674,8 @@ class SyncManagerClass {
     profile?: ProfileItem;
     error?: string;
     wasLoggedOut?: boolean;
+    isProxyBlocked?: boolean;
+    errorKind?: SyncErrorKind;
   }> {
     const createRes = await this.createProfile(req);
     if (!createRes.ok || !createRes.profile) {
@@ -1420,6 +1683,8 @@ class SyncManagerClass {
         ok: false,
         error: createRes.error || 'Impossibile creare il profilo',
         wasLoggedOut: createRes.wasLoggedOut,
+        isProxyBlocked: createRes.isProxyBlocked,
+        errorKind: createRes.errorKind,
       };
     }
 
@@ -1435,6 +1700,8 @@ class SyncManagerClass {
         profile: createRes.profile,
         error: switchRes.error || 'Profilo creato ma passaggio non riuscito',
         wasLoggedOut: switchRes.wasLoggedOut,
+        isProxyBlocked: switchRes.isProxyBlocked,
+        errorKind: switchRes.errorKind,
       };
     }
 
@@ -1756,15 +2023,34 @@ class SyncManagerClass {
 
   async performFullSync(
     forcedSince?: number,
-    allowNestedSync = false
+    allowNestedSync = false,
+    options?: { manual?: boolean }
   ): Promise<{
     ok: boolean;
     upserts: number;
     deletions: number;
     error?: string;
+    status?: number;
+    errorKind?: SyncErrorKind;
+    isProxyBlocked?: boolean;
+    isAuthError?: boolean;
+    skipped?: boolean;
   }> {
     if (!this.isConnected()) {
       return { ok: false, upserts: 0, deletions: 0, error: 'KuroSync non collegato' };
+    }
+
+    if (!options?.manual && this.isPaused()) {
+      return { ok: false, upserts: 0, deletions: 0, skipped: true };
+    }
+
+    if (!options?.manual && !allowNestedSync && this.isAutoSyncSuppressed) {
+      return { ok: false, upserts: 0, deletions: 0, skipped: true };
+    }
+
+    if (options?.manual) {
+      this.isAutoSyncSuppressed = false;
+      this.isErrorDismissed = false;
     }
 
     this.ensureClientConfigured();
@@ -1776,6 +2062,8 @@ class SyncManagerClass {
     try {
       this.isSyncing = true;
       this.lastError = null;
+      this.lastErrorKind = null;
+      this.isErrorDismissed = false;
       this.notify();
 
       if (this.pendingPlaybackPayload) {
@@ -1965,6 +2253,10 @@ class SyncManagerClass {
       AppStorage.setNumber(StorageKeys.SYNC_LAST_TIME, Date.now());
 
       this.isSyncing = false;
+      this.lastError = null;
+      this.lastErrorKind = null;
+      this.isErrorDismissed = false;
+      this.isAutoSyncSuppressed = false;
       this.notify();
 
       return {
@@ -1973,43 +2265,82 @@ class SyncManagerClass {
         deletions: appliedDeletions,
       };
     } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : undefined;
+      const errorKind = classifySyncError(err, status);
       this.isSyncing = false;
       this.lastError = err?.message || 'Sincronizzazione fallita';
+      this.lastErrorKind = errorKind;
+      this.isErrorDismissed = false;
+      if (errorKind === 'proxy_blocked') {
+        this.isAutoSyncSuppressed = true;
+        this.cancelAutoSync();
+        this.stopPeriodicSync();
+      }
       this.notify();
-      const status = err?.status;
-      return { ok: false, upserts: 0, deletions: 0, error: this.lastError || undefined, status } as any;
+      return {
+        ok: false,
+        upserts: 0,
+        deletions: 0,
+        error: this.lastError || undefined,
+        status,
+        errorKind,
+        isProxyBlocked: errorKind === 'proxy_blocked',
+        isAuthError: errorKind === 'auth',
+      };
     }
   }
 
   /**
    * Performs full synchronization with retries and visual feedback.
-   * In case of persistent failure, automatically logs out and signals caller
-   * to propose a re-login (QR or manual).
+   * Logs out only on genuine KuroTV_S authentication failures (401 JSON);
+   * fails fast without logout on Cloudflare/proxy blocks (403/HTML) and preserves local queue.
    */
   async performFullSyncWithRetries(
     maxRetries = 2,
-    onRetry?: (attempt: number, maxRetries: number, error: string) => void
+    onRetry?: (attempt: number, maxRetries: number, error: string) => void,
+    options?: { manual?: boolean }
   ): Promise<{
     ok: boolean;
     upserts: number;
     deletions: number;
     error?: string;
     wasLoggedOut?: boolean;
+    isProxyBlocked?: boolean;
+    errorKind?: SyncErrorKind;
+    skipped?: boolean;
   }> {
     if (!this.isConnected()) {
       return { ok: false, upserts: 0, deletions: 0, error: 'KuroSync non collegato' };
     }
 
-    let syncRes = await this.performFullSync();
+    if (!options?.manual && this.isBackgroundSyncSuppressed()) {
+      return { ok: false, upserts: 0, deletions: 0, skipped: true, wasLoggedOut: false };
+    }
+
+    let syncRes = await this.performFullSync(undefined, false, options);
     if (syncRes.ok) {
       return syncRes;
     }
 
     let lastError = syncRes.error || 'Errore di sincronizzazione';
-    let lastStatus: number | undefined = (syncRes as any).status;
+    let lastStatus: number | undefined = syncRes.status;
+    let errorKind: SyncErrorKind = syncRes.errorKind || classifySyncError(lastError, lastStatus);
 
-    // If initial sync failed due to authentication / revoked token, disconnect immediately without useless retries
-    if (isSyncAuthError(lastError, lastStatus)) {
+    // Do not waste retries or disconnect on Cloudflare / proxy / firewall blocks
+    if (errorKind === 'proxy_blocked') {
+      return {
+        ok: false,
+        upserts: 0,
+        deletions: 0,
+        error: lastError,
+        wasLoggedOut: false,
+        isProxyBlocked: true,
+        errorKind: 'proxy_blocked',
+      };
+    }
+
+    // If initial sync failed due to genuine KuroTV_S authentication / revoked token, disconnect immediately
+    if (errorKind === 'auth') {
       await this.disconnect();
       return {
         ok: false,
@@ -2017,6 +2348,8 @@ class SyncManagerClass {
         deletions: 0,
         error: lastError,
         wasLoggedOut: true,
+        isProxyBlocked: false,
+        errorKind: 'auth',
       };
     }
 
@@ -2026,19 +2359,34 @@ class SyncManagerClass {
         onRetry(attempt, maxRetries, lastError);
       }
       this.lastError = `Tentativo ${attempt}/${maxRetries}: ${lastError}`;
+      this.lastErrorKind = errorKind;
+      this.isErrorDismissed = false;
       this.notify();
 
       // Short delay between retries for network / server settling
       await new Promise((resolve) => setTimeout(resolve, 1200));
 
-      syncRes = await this.performFullSync();
+      syncRes = await this.performFullSync(undefined, false, { manual: true });
       if (syncRes.ok) {
         return syncRes;
       }
       lastError = syncRes.error || lastError;
-      lastStatus = (syncRes as any).status;
+      lastStatus = syncRes.status;
+      errorKind = syncRes.errorKind || classifySyncError(lastError, lastStatus);
 
-      if (isSyncAuthError(lastError, lastStatus)) {
+      if (errorKind === 'proxy_blocked') {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          error: lastError,
+          wasLoggedOut: false,
+          isProxyBlocked: true,
+          errorKind: 'proxy_blocked',
+        };
+      }
+
+      if (errorKind === 'auth') {
         await this.disconnect();
         return {
           ok: false,
@@ -2046,6 +2394,8 @@ class SyncManagerClass {
           deletions: 0,
           error: lastError,
           wasLoggedOut: true,
+          isProxyBlocked: false,
+          errorKind: 'auth',
         };
       }
     }
@@ -2057,21 +2407,35 @@ class SyncManagerClass {
       deletions: 0,
       error: lastError || 'Impossibile connettersi a KuroSync dopo diversi tentativi',
       wasLoggedOut: false,
+      isProxyBlocked: false,
+      errorKind: 'network',
     };
   }
 
   private lastPullDeltaTime = 0;
 
-  async pullDelta(): Promise<{ ok: boolean; upserts: number; deletions: number; error?: string }> {
+  async pullDelta(options?: { manual?: boolean }): Promise<{
+    ok: boolean;
+    upserts: number;
+    deletions: number;
+    error?: string;
+    skipped?: boolean;
+  }> {
+    if (!options?.manual && this.isBackgroundSyncSuppressed()) {
+      return { ok: false, upserts: 0, deletions: 0, skipped: true };
+    }
     this.lastPullDeltaTime = Date.now();
-    return this.performFullSync();
+    return this.performFullSync(undefined, false, options);
   }
 
   async pullDeltaIfNeeded(
     minIntervalMs = 15000
-  ): Promise<{ ok: boolean; upserts: number; deletions: number; error?: string }> {
+  ): Promise<{ ok: boolean; upserts: number; deletions: number; error?: string; skipped?: boolean }> {
     if (!this.isConnected()) {
       return { ok: false, upserts: 0, deletions: 0, error: 'Non collegato' };
+    }
+    if (this.isBackgroundSyncSuppressed()) {
+      return { ok: true, upserts: 0, deletions: 0, skipped: true };
     }
     const now = Date.now();
     if (now - this.lastPullDeltaTime < minIntervalMs) {
@@ -2141,16 +2505,31 @@ class SyncManagerClass {
     }
   }
 
-  async pushPending(force = false): Promise<{ ok: boolean; error?: string }> {
+  async pushPending(
+    force = false,
+    options?: { manual?: boolean }
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    skipped?: boolean;
+    errorKind?: SyncErrorKind;
+    isProxyBlocked?: boolean;
+  }> {
     this.cancelAutoSync();
     this.ensureClientConfigured();
     if (!this.isConnected()) return { ok: false, error: 'Non collegato' };
-    if (this.isSyncing) return { ok: true };
 
-    // Atomically commit any pending playback progress into pending mutations
+    // Atomically commit any pending playback progress into pending mutations even when paused/suppressed
     if (this.pendingPlaybackPayload) {
       this.commitPlaybackPayload();
     }
+
+    if (!options?.manual && this.isBackgroundSyncSuppressed()) {
+      this.notify();
+      return { ok: true, skipped: true };
+    }
+
+    if (this.isSyncing) return { ok: true };
 
     const pendingDeletions = AppStorage.getPendingSyncDeletions();
     const pendingMutations = AppStorage.getPendingSyncMutations();
@@ -2200,9 +2579,28 @@ class SyncManagerClass {
       AppStorage.removePendingSyncDeletions(pushPayload.deletions || []);
       AppStorage.removePendingSyncMutations(pushPayload);
       AppStorage.setNumber(StorageKeys.SYNC_LAST_TIME, Date.now());
+      this.lastError = null;
+      this.lastErrorKind = null;
+      this.isErrorDismissed = false;
+      this.isAutoSyncSuppressed = false;
       return { ok: true };
     } catch (err: any) {
-      return { ok: false, error: err?.message };
+      const status = typeof err?.status === 'number' ? err.status : undefined;
+      const errorKind = classifySyncError(err, status);
+      this.lastError = err?.message || 'Invio modifiche fallito';
+      this.lastErrorKind = errorKind;
+      this.isErrorDismissed = false;
+      if (errorKind === 'proxy_blocked') {
+        this.isAutoSyncSuppressed = true;
+        this.cancelAutoSync();
+        this.stopPeriodicSync();
+      }
+      return {
+        ok: false,
+        error: err?.message,
+        errorKind,
+        isProxyBlocked: errorKind === 'proxy_blocked',
+      };
     } finally {
       this.isSyncing = false;
       this.notify();

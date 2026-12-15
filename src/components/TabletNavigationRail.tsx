@@ -54,6 +54,13 @@ export const TabletNavigationRail = React.memo<TabletNavigationRailProps>(
     const hasProfile = Boolean(
       isConnected && (profileInitial || syncStatus.profileId)
     );
+    const isWarningStatus = Boolean(
+      syncStatus.isPaused ||
+        (syncStatus.lastErrorKind === 'proxy_blocked' && !syncStatus.isErrorDismissed)
+    );
+    const statusDotColor = isWarningStatus
+      ? theme.colors.warning || '#F59E0B'
+      : theme.colors.success || '#22C55E';
     const displayInitial =
       profileInitial ||
       (activeProfileName ? activeProfileName.charAt(0).toUpperCase() : 'P');
@@ -108,12 +115,12 @@ export const TabletNavigationRail = React.memo<TabletNavigationRailProps>(
                 >
                   {displayInitial}
                 </Text>
-                {/* Active Online Status Indicator */}
+                {/* Active / Paused Status Indicator */}
                 <View
                   style={[
                     styles.statusDot,
                     {
-                      backgroundColor: theme.colors.success || '#22C55E',
+                      backgroundColor: statusDotColor,
                       borderColor: theme.colors.background,
                     },
                   ]}

@@ -34,6 +34,52 @@ import type {
 } from './types';
 
 /**
+ * Typed HTTP error thrown by KuroSyncClient with proxy/Cloudflare classification metadata.
+ */
+export class KuroSyncHttpError extends Error {
+  status: number;
+  isProxyBlock: boolean;
+  isHtmlResponse: boolean;
+  isKuroSyncJson: boolean;
+  cfRay?: string;
+
+  constructor(
+    message: string,
+    meta: {
+      status: number;
+      isProxyBlock?: boolean;
+      isHtmlResponse?: boolean;
+      isKuroSyncJson?: boolean;
+      cfRay?: string;
+    }
+  ) {
+    super(message);
+    this.name = 'KuroSyncHttpError';
+    this.status = meta.status;
+    this.isProxyBlock = Boolean(meta.isProxyBlock);
+    this.isHtmlResponse = Boolean(meta.isHtmlResponse);
+    this.isKuroSyncJson = Boolean(meta.isKuroSyncJson);
+    this.cfRay = meta.cfRay;
+  }
+}
+
+function getHeaderCaseInsensitive(headers: any, name: string): string {
+  if (!headers) return '';
+  if (typeof headers.get === 'function') {
+    return String(headers.get(name) || '');
+  }
+  if (typeof headers === 'object') {
+    const target = name.toLowerCase();
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === target) {
+        return String(headers[key] || '');
+      }
+    }
+  }
+  return '';
+}
+
+/**
  * KuroSyncClient
  * Pure TypeScript HTTP Client SDK for KuroTV_S Cloudflare Workers backend.
  * Zero external runtime dependencies. Compatible with Hermes, React Native, Android TV, and Web browsers.
@@ -104,20 +150,82 @@ export class KuroSyncClient {
 
   private async handleErrorResponse(res: Response, fallbackAction: string): Promise<never> {
     let errorMessage = `${fallbackAction} failed with status: ${res.status}`;
+    const serverHeader = getHeaderCaseInsensitive((res as any).headers, 'server');
+    const cfRay = getHeaderCaseInsensitive((res as any).headers, 'cf-ray') || undefined;
+    const cfMitigated = getHeaderCaseInsensitive((res as any).headers, 'cf-mitigated');
+    const contentType = getHeaderCaseInsensitive((res as any).headers, 'content-type').toLowerCase();
+
+    let rawText = '';
+    let parsedJson: any = null;
+
     try {
-      const data = (await res.json()) as any;
-      if (data && typeof data === 'object') {
-        const msg = data.message || data.error;
-        if (msg) {
-          errorMessage = `${fallbackAction} failed (${res.status}): ${msg}`;
+      if (typeof (res as any).text === 'function') {
+        rawText = await (res as any).text();
+        const trimmed = rawText.trim();
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          try {
+            parsedJson = JSON.parse(trimmed);
+          } catch {
+            // Body is not valid JSON
+          }
         }
+      } else if (typeof (res as any).json === 'function') {
+        parsedJson = await (res as any).json();
       }
     } catch {
-      // Body not JSON or already consumed
+      // Body not readable or already consumed
     }
-    const err = new Error(errorMessage);
-    (err as any).status = res.status;
-    throw err;
+
+    const isHtmlResponse =
+      contentType.includes('text/html') ||
+      contentType.includes('application/xhtml') ||
+      /^\s*(<!doctype\s+html|<html[\s>])/i.test(rawText);
+
+    const isKuroSyncJson = Boolean(
+      parsedJson &&
+        typeof parsedJson === 'object' &&
+        !Array.isArray(parsedJson) &&
+        !cfMitigated &&
+        (typeof parsedJson.error === 'string' ||
+          typeof parsedJson.message === 'string' ||
+          typeof parsedJson.ok === 'boolean')
+    );
+
+    const isCloudflareBody =
+      /attention required!?\s*\|\s*cloudflare|sorry,\s*you have been blocked|error code:\s*1020|cf-error-details|just a moment\.\.\.|__cf_chl_|cloudflare ray id/i.test(
+        rawText
+      );
+    const hasCloudflareHeader =
+      Boolean(cfMitigated) ||
+      serverHeader.toLowerCase().includes('cloudflare') ||
+      Boolean(cfRay);
+
+    const isProxyBlock = Boolean(
+      cfMitigated ||
+        isCloudflareBody ||
+        (hasCloudflareHeader && (!isKuroSyncJson || res.status === 403 || isHtmlResponse)) ||
+        (res.status === 403 && (!isKuroSyncJson || isHtmlResponse)) ||
+        (res.status === 401 && isHtmlResponse)
+    );
+
+    if (isKuroSyncJson) {
+      const msg = parsedJson.message || parsedJson.error;
+      if (msg) {
+        errorMessage = `${fallbackAction} failed (${res.status}): ${msg}`;
+      }
+    }
+
+    if (isProxyBlock) {
+      errorMessage = `Accesso bloccato da Cloudflare / Proxy (HTTP ${res.status}). Verifica VPN o IP autorizzato.`;
+    }
+
+    throw new KuroSyncHttpError(errorMessage, {
+      status: res.status,
+      isProxyBlock,
+      isHtmlResponse,
+      isKuroSyncJson,
+      cfRay,
+    });
   }
 
   // --------------------------------------------------------------------------

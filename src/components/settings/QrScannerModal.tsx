@@ -21,6 +21,7 @@ export interface QrScannerModalProps {
   theme: any;
   onClose: () => void;
   onScan: (data: string) => void;
+  onSwitchToManual?: () => void;
 }
 
 export const QrScannerModal: React.FC<QrScannerModalProps> = React.memo(({
@@ -29,6 +30,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = React.memo(({
   theme,
   onClose,
   onScan,
+  onSwitchToManual,
 }) => {
   const insets = useSafeAreaInsets();
   const [permission, requestPermission] = useCameraPermissions();
@@ -84,6 +86,12 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = React.memo(({
     setCameraError(event?.message || 'Impossibile inizializzare il sensore fotocamera');
   };
 
+  const handleSwitchToManual = () => {
+    Haptics.selectionAsync().catch(() => {});
+    setTorch(false);
+    onSwitchToManual?.();
+  };
+
   const handleBarcodeScanned = (result: BarcodeScanningResult) => {
     if (hasScannedRef.current) return;
     const rawData = result?.data?.trim();
@@ -93,7 +101,6 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = React.memo(({
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setTorch(false);
     onScan(rawData);
-    onClose();
   };
 
   if (!visible) return null;
@@ -146,13 +153,34 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = React.memo(({
                 {cameraError}. PUOI UTILIZZARE IL COLLEGAMENTO MANUALE O COPIA/INCOLLA DEL TOKEN.
               </Text>
 
+              {onSwitchToManual ? (
+                <Pressable
+                  style={[
+                    styles.qrScannerPermissionBtn,
+                    {
+                      backgroundColor: theme.colors.primary,
+                      borderColor: theme.colors.primary,
+                      marginTop: 8,
+                    },
+                  ]}
+                  onPress={handleSwitchToManual}
+                  accessibilityRole="button"
+                  accessibilityLabel="PROCEDURA MANUALE"
+                >
+                  <Ionicons name="key-outline" size={16} color={primaryContrast} />
+                  <Text style={[styles.qrScannerPermissionBtnText, { color: primaryContrast }]}>
+                    PROCEDURA MANUALE
+                  </Text>
+                </Pressable>
+              ) : null}
+
               <Pressable
                 style={[
                   styles.qrScannerPermissionBtn,
                   {
                     backgroundColor: theme.colors.card,
                     borderColor: theme.colors.border,
-                    marginTop: 8,
+                    marginTop: onSwitchToManual ? 0 : 8,
                   },
                 ]}
                 onPress={handleClose}
@@ -233,6 +261,26 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = React.memo(({
                 )}
               </Pressable>
 
+              {onSwitchToManual ? (
+                <Pressable
+                  style={[
+                    styles.qrScannerPermissionBtn,
+                    {
+                      backgroundColor: theme.colors.card,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
+                  onPress={handleSwitchToManual}
+                  accessibilityRole="button"
+                  accessibilityLabel="PROCEDURA MANUALE"
+                >
+                  <Ionicons name="key-outline" size={16} color={theme.colors.text} />
+                  <Text style={[styles.qrScannerPermissionBtnText, { color: theme.colors.text }]}>
+                    PROCEDURA MANUALE
+                  </Text>
+                </Pressable>
+              ) : null}
+
               <Pressable
                 style={[
                   styles.qrScannerPermissionBtn,
@@ -299,13 +347,39 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = React.memo(({
                 </View>
                 <View style={styles.qrScannerMaskSide} pointerEvents="none" />
               </View>
-              <View style={styles.qrScannerMaskBottom} pointerEvents="none">
-                <View style={styles.qrScannerGuidePill}>
+              <View
+                style={[
+                  styles.qrScannerMaskBottom,
+                  { paddingBottom: Math.max(insets.bottom + 20, 28) },
+                ]}
+                pointerEvents="box-none"
+              >
+                <View style={styles.qrScannerGuidePill} pointerEvents="none">
                   <Ionicons name="scan-outline" size={16} color={theme.colors.primary} />
                   <Text style={styles.qrScannerGuideText}>
                     INQUADRA IL CODICE QR
                   </Text>
                 </View>
+
+                {onSwitchToManual ? (
+                  <Pressable
+                    style={[
+                      styles.qrScannerManualBtn,
+                      {
+                        backgroundColor: 'rgba(14, 14, 14, 0.9)',
+                        borderColor: 'rgba(255, 255, 255, 0.28)',
+                      },
+                    ]}
+                    onPress={handleSwitchToManual}
+                    accessibilityRole="button"
+                    accessibilityLabel="PROCEDURA MANUALE"
+                  >
+                    <Ionicons name="key-outline" size={16} color="#FFFFFF" />
+                    <Text style={styles.qrScannerManualBtnText}>
+                      PROCEDURA MANUALE
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             </View>
 

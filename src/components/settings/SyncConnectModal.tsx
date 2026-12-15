@@ -20,7 +20,7 @@ import { getContrastTextColor } from '@/theme';
 
 interface SyncConnectModalProps {
   visible: boolean;
-  initialTab?: 'qr' | 'manual';
+  initialTab?: 'choose' | 'qr' | 'manual';
   theme: any;
   onClose: () => void;
   onSuccess?: () => void;
@@ -28,18 +28,20 @@ interface SyncConnectModalProps {
 
 export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
   visible,
-  initialTab = 'qr',
+  initialTab = 'choose',
   theme,
   onClose,
   onSuccess,
 }) => {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<'qr' | 'manual'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'choose' | 'qr' | 'manual'>(initialTab);
   const [isScannerOpen, setIsScannerOpen] = useState(() => initialTab === 'qr');
 
   // Connection mode & session data
   const [step, setStep] = useState<'credentials' | 'select_profile'>('credentials');
-  const [connectionSource, setConnectionSource] = useState<'qr' | 'manual'>('qr');
+  const [connectionSource, setConnectionSource] = useState<'qr' | 'manual'>(
+    initialTab === 'manual' ? 'manual' : 'qr'
+  );
   const qrSessionData = useRef<{
     serverUrl: string;
     deviceToken: string;
@@ -71,7 +73,7 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
     if (visible) {
       setActiveTab(initialTab);
       setStep('credentials');
-      setConnectionSource(initialTab);
+      setConnectionSource(initialTab === 'manual' ? 'manual' : 'qr');
       setAvailableProfiles([]);
       setSelectedProfileId(null);
       setIsCreatingProfile(false);
@@ -352,8 +354,69 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
               </Pressable>
             </View>
 
-            {/* Symmetrical Mode Selector: QR CODE vs MANUALE (Visible only during connection step) */}
-            {step === 'credentials' ? (
+            {/* Initial Choice Screen: ONLY two buttons with QR and Manual icons */}
+            {step === 'credentials' && activeTab === 'choose' ? (
+              <View style={styles.syncChoiceRow}>
+                <Pressable
+                  style={[
+                    styles.syncChoiceBtn,
+                    {
+                      backgroundColor: `${theme.colors.primary}18`,
+                      borderColor: theme.colors.primary,
+                    },
+                  ]}
+                  onPress={() => handleSelectTab('qr')}
+                  accessibilityRole="button"
+                  accessibilityLabel="ACCEDI CON QR CODE"
+                >
+                  <View
+                    style={[
+                      styles.syncChoiceIconBox,
+                      {
+                        backgroundColor: `${theme.colors.primary}24`,
+                        borderColor: `${theme.colors.primary}66`,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="qr-code-outline" size={26} color={theme.colors.primary} />
+                  </View>
+                  <Text style={[styles.syncChoiceBtnText, { color: theme.colors.primary }]}>
+                    QR CODE
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  style={[
+                    styles.syncChoiceBtn,
+                    {
+                      backgroundColor: theme.colors.card,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
+                  onPress={() => handleSelectTab('manual')}
+                  accessibilityRole="button"
+                  accessibilityLabel="ACCEDI MANUALMENTE"
+                >
+                  <View
+                    style={[
+                      styles.syncChoiceIconBox,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="key-outline" size={26} color={theme.colors.text} />
+                  </View>
+                  <Text style={[styles.syncChoiceBtnText, { color: theme.colors.text }]}>
+                    MANUALE
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {/* Symmetrical Mode Selector: QR CODE vs MANUALE (Visible only after selecting a mode) */}
+            {step === 'credentials' && activeTab !== 'choose' ? (
               <View style={styles.syncTabRow}>
                 <Pressable
                   style={[
@@ -835,7 +898,15 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
         visible={visible && isScannerOpen}
         title="SCANSIONA QR KUROSYNC"
         theme={theme}
-        onClose={() => setIsScannerOpen(false)}
+        onClose={handleClose}
+        onSwitchToManual={() => {
+          Haptics.selectionAsync().catch(() => {});
+          setIsScannerOpen(false);
+          setActiveTab('manual');
+          setConnectionSource('manual');
+          setStep('credentials');
+          setErrorMsg(null);
+        }}
         onScan={handleScanQr}
       />
     </>

@@ -135,6 +135,7 @@ export const StorageKeys = {
   SYNC_PENDING_MUTATIONS: 'sync.pending_mutations',
   SYNC_PENDING_DELETIONS: 'sync.pending_deletions',
   SYNC_IS_ENABLED: 'sync.is_enabled',
+  SYNC_IS_PAUSED: 'sync.is_paused',
   SYNC_KNOWN_TOMBSTONES: 'sync.known_tombstones',
   SYNC_SERVER_SUPPORTS_MAL_AUTH: 'sync.server_supports_mal_auth',
   MAL_CLIENT_ID: 'mal.clientId',
@@ -2250,6 +2251,14 @@ export const AppStorage = {
     if (next[normalized] === supported) return;
     next[normalized] = supported;
     AppStorage.setObject(StorageKeys.SYNC_SERVER_SUPPORTS_MAL_AUTH, next);
+  },
+
+  isSyncPaused: (): boolean => {
+    return Boolean(AppStorage.getBoolean(StorageKeys.SYNC_IS_PAUSED));
+  },
+
+  setSyncPaused: (paused: boolean): void => {
+    AppStorage.setBoolean(StorageKeys.SYNC_IS_PAUSED, Boolean(paused));
   },
 
   getMalWatchedHighwater: (scopeId?: string): Record<string, number> => {

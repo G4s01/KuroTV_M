@@ -198,9 +198,26 @@ export default function SettingsScreen() {
   const tapDelayLabel = playerTapDelayMs === 0 ? 'TAP OFF' : `TAP ${playerTapDelayMs}MS`;
   const playbackSubtitle = `${aniskipLabel} • ${tapDelayLabel}`;
 
-  const syncSubtitle = syncStatus.isConnected
-    ? `CONNESSO • ${(syncStatus.profileName || 'PRINCIPALE').toUpperCase()}`
-    : 'NON CONNESSO';
+  const syncProfileLabel = (syncStatus.profileName || 'PRINCIPALE').toUpperCase();
+  const isSyncProxyBlocked = Boolean(
+    syncStatus.isConnected &&
+      !syncStatus.isPaused &&
+      syncStatus.lastErrorKind === 'proxy_blocked' &&
+      !syncStatus.isErrorDismissed
+  );
+  const syncStatusColor = !syncStatus.isConnected
+    ? theme.colors.textMuted
+    : syncStatus.isPaused || isSyncProxyBlocked
+      ? theme.colors.warning || '#F59E0B'
+      : theme.colors.success || '#22C55E';
+
+  const syncSubtitle = !syncStatus.isConnected
+    ? 'NON CONNESSO'
+    : syncStatus.isPaused
+      ? `IN PAUSA • ${syncProfileLabel}${syncStatus.pendingCount > 0 ? ` (${syncStatus.pendingCount} IN CODA)` : ''}`
+      : isSyncProxyBlocked
+        ? `BLOCCATO (VPN / PROXY) • ${syncProfileLabel}`
+        : `CONNESSO • ${syncProfileLabel}`;
 
   const malSubtitle = malStatus.isConnected
     ? `CONNESSO • @${(malStatus.username || 'UTENTE').toUpperCase()}${malStatus.isKuroSyncLinked ? ` • ${(malStatus.kuroSyncProfileName || 'KUROSYNC').toUpperCase()}` : ''}`
@@ -326,9 +343,7 @@ export default function SettingsScreen() {
                     style={[
                       styles.hubHeroStatusDot,
                       {
-                        backgroundColor: syncStatus.isConnected
-                          ? (theme.colors.success || '#22C55E')
-                          : theme.colors.textMuted,
+                        backgroundColor: syncStatusColor,
                       },
                     ]}
                   />
@@ -337,17 +352,19 @@ export default function SettingsScreen() {
                   style={[
                     styles.hubHeroStatusText,
                     {
-                      color: syncStatus.isConnected
-                        ? (theme.colors.success || '#22C55E')
-                        : theme.colors.textMuted,
+                      color: syncStatusColor,
                     },
                   ]}
                 >
                   {syncStatus.isSyncing
                     ? 'SINCRONIZZAZIONE...'
-                    : syncStatus.isConnected
-                      ? 'SINCRONIZZATO'
-                      : 'OFFLINE'}
+                    : !syncStatus.isConnected
+                      ? 'OFFLINE'
+                      : syncStatus.isPaused
+                        ? 'IN PAUSA'
+                        : isSyncProxyBlocked
+                          ? 'BLOCCATO (VPN / PROXY)'
+                          : 'SINCRONIZZATO'}
                 </Text>
               </View>
             </View>
@@ -506,7 +523,7 @@ export default function SettingsScreen() {
 
       <SyncConnectModal
         visible={isConnectModalOpen}
-        initialTab="qr"
+        initialTab="choose"
         theme={theme}
         onClose={() => setIsConnectModalOpen(false)}
         onSuccess={() => setIsConnectModalOpen(false)}

@@ -18,6 +18,7 @@ import {
   formatDevicePlatformDetail,
   formatDeviceTimestamp,
   getDeviceTypeLabel,
+  getOtherActiveDevices,
   groupAndSortDevices,
   isCurrentSyncDevice,
   isDeviceRevoked,
@@ -122,6 +123,11 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
   const counts = useMemo(
     () => computeDeviceSummaryCounts(devices, profileGroups.length),
     [devices, profileGroups.length]
+  );
+
+  const otherActiveDevices = useMemo(
+    () => getOtherActiveDevices(devices, currentDeviceId),
+    [devices, currentDeviceId]
   );
 
   const closeConfirm = () => {
@@ -264,15 +270,22 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
     });
   };
 
-  const handleConfirmRevokeAllWeb = () => {
-    if (isBulkBusy || counts.activeWeb === 0) return;
+  const handleConfirmRevokeAllOtherDevices = () => {
+    const targets = getOtherActiveDevices(devices, currentDeviceId);
+    if (busyDeviceId || isBulkBusy || targets.length === 0) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+
+    const targetCount = targets.length;
+    const message =
+      targetCount === 1
+        ? `DISCONNETTERE L'ALTRO DISPOSITIVO ATTIVO ("${targets[0].name}"), MANTENENDO CONNESSO SOLO QUESTO DISPOSITIVO?`
+        : `DISCONNETTERE TUTTI GLI ALTRI ${targetCount} DISPOSITIVI ATTIVI (MOBILE, TV E WEB), MANTENENDO CONNESSO SOLO QUESTO DISPOSITIVO?`;
 
     setConfirmState({
       visible: true,
-      title: 'DISCONNETTI ACCESSI WEB',
-      message: `DISCONNETTERE TUTTE LE ${counts.activeWeb} SESSIONI WEB ATTIVE DELLA CONSOLE KUROTV_S?`,
-      confirmText: 'DISCONNETTI WEB',
+      title: 'DISCONNETTI TUTTI',
+      message,
+      confirmText: 'DISCONNETTI TUTTI',
       confirmColor: '#EF4444',
       onConfirm: async () => {
         closeConfirm();
@@ -280,21 +293,69 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
         setErrorMsg(null);
         setFeedbackMsg(null);
         try {
-          const res = await SyncManager.revokeWebSessions();
-          if (res.ok) {
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-            setFeedbackMsg(`${res.revokedCount} ACCESSI WEB DISCONNESSI`);
-            await loadDevices();
-          } else {
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-            setErrorMsg(res.error || 'IMPOSSIBILE DISCONNETTERE GLI ACCESSI WEB');
-            if (res.wasLoggedOut) {
-              onDisconnectedRef.current?.();
+          const webTargets = targets.filter(
+            (device) => (device.device_type || '').trim().toLowerCase() === 'web'
+          );
+          const nonWebTargets = targets.filter(
+            (device) => (device.device_type || '').trim().toLowerCase() !== 'web'
+          );
+
+          let revokedCount = 0;
+          let failedCount = 0;
+          let firstError: string | undefined;
+
+          if (webTargets.length > 0) {
+            const webRes = await SyncManager.revokeWebSessions({ includeCurrent: false });
+            if (webRes.ok) {
+              revokedCount += webRes.revokedCount;
+            } else {
+              if (webRes.wasLoggedOut) {
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+                setErrorMsg(webRes.error || 'SESSIONE NON VALIDA');
+                onDisconnectedRef.current?.();
+                return;
+              }
+              failedCount += webTargets.length;
+              firstError = firstError || webRes.error;
             }
           }
+
+          for (const device of nonWebTargets) {
+            const devRes = await SyncManager.revokeDevice(device.id);
+            if (devRes.ok) {
+              revokedCount += 1;
+            } else {
+              if (devRes.wasLoggedOut) {
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+                setErrorMsg(devRes.error || 'SESSIONE NON VALIDA');
+                onDisconnectedRef.current?.();
+                return;
+              }
+              failedCount += 1;
+              firstError = firstError || devRes.error;
+            }
+          }
+
+          if (failedCount === 0) {
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            setFeedbackMsg(
+              revokedCount === 1
+                ? '1 DISPOSITIVO DISCONNESSO'
+                : `${revokedCount} DISPOSITIVI DISCONNESSI`
+            );
+          } else {
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+            setErrorMsg(
+              revokedCount > 0
+                ? `${revokedCount} DISCONNESSI, ${failedCount} NON RIUSCITI`
+                : firstError || 'IMPOSSIBILE DISCONNETTERE GLI ALTRI DISPOSITIVI'
+            );
+          }
+
+          await loadDevices();
         } catch (err: any) {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-          setErrorMsg(err?.message || 'ERRORE DURANTE LA DISCONNESSIONE WEB');
+          setErrorMsg(err?.message || 'ERRORE DURANTE LA DISCONNESSIONE');
         } finally {
           setIsBulkBusy(false);
         }
@@ -394,6 +455,38 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             </View>
           ) : null}
         </View>
+      ) : null}
+
+      {/* Top Bulk Logout Action (Disconnects all other active devices, preserving current device) */}
+      {otherActiveDevices.length > 0 ? (
+        <Pressable
+          style={[
+            styles.deviceBulkBtn,
+            {
+              backgroundColor: `${errorColor}18`,
+              borderColor: `${errorColor}66`,
+              opacity: isBulkBusy || Boolean(busyDeviceId) ? 0.65 : 1,
+            },
+          ]}
+          onPress={handleConfirmRevokeAllOtherDevices}
+          disabled={isBulkBusy || Boolean(busyDeviceId)}
+          accessibilityRole="button"
+          accessibilityLabel="DISCONNETTI TUTTI"
+        >
+          {isBulkBusy ? (
+            <ActivityIndicator size="small" color={errorColor} />
+          ) : (
+            <Ionicons name="log-out-outline" size={16} color={errorColor} />
+          )}
+          <Text
+            style={[styles.deviceBulkBtnText, { color: errorColor }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+          >
+            DISCONNETTI TUTTI
+          </Text>
+        </Pressable>
       ) : null}
 
       {/* Feedback & Error Notices */}
@@ -796,7 +889,7 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
       )}
 
       {/* Compact Bulk Quick Actions Footer (Only when applicable) */}
-      {counts.activeWeb > 0 || counts.revokedTotal > 0 ? (
+      {counts.revokedTotal > 0 ? (
         <View
           style={[
             styles.deviceBulkSection,
@@ -810,63 +903,30 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
             AZIONI RAPIDE
           </Text>
 
-          {counts.activeWeb > 0 ? (
-            <Pressable
-              style={[
-                styles.deviceBulkBtn,
-                {
-                  backgroundColor: `${errorColor}18`,
-                  borderColor: `${errorColor}66`,
-                  opacity: isBulkBusy ? 0.65 : 1,
-                },
-              ]}
-              onPress={handleConfirmRevokeAllWeb}
-              disabled={isBulkBusy}
-              accessibilityRole="button"
-              accessibilityLabel="DISCONNETTI TUTTI GLI ACCESSI WEB"
+          <Pressable
+            style={[
+              styles.deviceBulkBtn,
+              {
+                backgroundColor: theme.colors.card,
+                borderColor: `${errorColor}55`,
+                opacity: isBulkBusy ? 0.65 : 1,
+              },
+            ]}
+            onPress={handleConfirmPurgeRevoked}
+            disabled={isBulkBusy}
+            accessibilityRole="button"
+            accessibilityLabel="PULISCI DISCONNESSI"
+          >
+            <Ionicons name="trash-outline" size={16} color={errorColor} />
+            <Text
+              style={[styles.deviceBulkBtnText, { color: errorColor }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
             >
-              {isBulkBusy ? (
-                <ActivityIndicator size="small" color={errorColor} />
-              ) : (
-                <Ionicons name="log-out-outline" size={16} color={errorColor} />
-              )}
-              <Text
-                style={[styles.deviceBulkBtnText, { color: errorColor }]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.85}
-              >
-                DISCONNETTI TUTTI GLI ACCESSI WEB ({counts.activeWeb})
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {counts.revokedTotal > 0 ? (
-            <Pressable
-              style={[
-                styles.deviceBulkBtn,
-                {
-                  backgroundColor: theme.colors.card,
-                  borderColor: `${errorColor}55`,
-                  opacity: isBulkBusy ? 0.65 : 1,
-                },
-              ]}
-              onPress={handleConfirmPurgeRevoked}
-              disabled={isBulkBusy}
-              accessibilityRole="button"
-              accessibilityLabel="PULISCI DISCONNESSI"
-            >
-              <Ionicons name="trash-outline" size={16} color={errorColor} />
-              <Text
-                style={[styles.deviceBulkBtnText, { color: errorColor }]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.85}
-              >
-                PULISCI DISCONNESSI ({counts.revokedTotal})
-              </Text>
-            </Pressable>
-          ) : null}
+              PULISCI DISCONNESSI ({counts.revokedTotal})
+            </Text>
+          </Pressable>
         </View>
       ) : null}
 

@@ -37,6 +37,8 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
   const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(null);
   const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isProxyBlocked, setIsProxyBlocked] = useState(false);
+  const [isPausedPrompt, setIsPausedPrompt] = useState(false);
 
   // In-app profile creation state (IME-safe uncontrolled TextInput)
   const [viewMode, setViewMode] = useState<'list' | 'create'>('list');
@@ -47,6 +49,8 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
   const profileNameRef = useRef('');
 
   const primaryContrast = getContrastTextColor(theme.colors.primary);
+  const warningColor = theme.colors.warning || '#F59E0B';
+  const errorColor = theme.colors.error || '#EF4444';
   const isBusy = Boolean(switchingProfileId) || isCreating;
 
   useEffect(() => {
@@ -57,13 +61,23 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
       profileNameRef.current = '';
       setHasProfileName(false);
       setCreateInputKey((k) => k + 1);
-      loadProfiles();
+      setErrorMsg(null);
+      setIsProxyBlocked(false);
+      if (SyncManager.isPaused()) {
+        setProfiles([]);
+        setIsPausedPrompt(true);
+      } else {
+        setIsPausedPrompt(false);
+        loadProfiles();
+      }
     }
   }, [visible]);
 
   const loadProfiles = async (): Promise<boolean> => {
     setIsLoading(true);
     setErrorMsg(null);
+    setIsProxyBlocked(false);
+    setIsPausedPrompt(false);
     setRetryFeedback(null);
     try {
       const res = await SyncManager.listProfilesWithRetries(2, (attempt, max) => {
@@ -73,6 +87,7 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
         setProfiles(res.profiles);
         return true;
       }
+      setIsProxyBlocked(Boolean(res.isProxyBlocked));
       setErrorMsg(res.error || 'Impossibile recuperare i profili');
       if (res.wasLoggedOut) {
         onClose();
@@ -110,6 +125,7 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
         onClose();
       } else {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        setIsProxyBlocked(Boolean(res.isProxyBlocked));
         setErrorMsg(res.error || 'Passaggio al profilo fallito');
         if (res.wasLoggedOut) {
           onClose();
@@ -167,6 +183,7 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
 
       if (!createRes.ok || !createRes.profile) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        setIsProxyBlocked(Boolean(createRes.isProxyBlocked));
         setErrorMsg(createRes.error || 'Impossibile creare il profilo');
         if (createRes.wasLoggedOut) {
           onClose();
@@ -199,6 +216,7 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
         onClose();
       } else {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        setIsProxyBlocked(Boolean(switchRes.isProxyBlocked));
         setErrorMsg(switchRes.error || 'Profilo creato, ma passaggio non riuscito');
         if (switchRes.wasLoggedOut) {
           onClose();
@@ -393,22 +411,164 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
                 </Pressable>
               </View>
             </View>
+          ) : isPausedPrompt ? (
+            <View style={{ gap: 12 }}>
+              <View
+                style={[
+                  styles.syncNoticeBox,
+                  {
+                    backgroundColor: `${warningColor}18`,
+                    borderColor: warningColor,
+                    marginTop: 0,
+                  },
+                ]}
+              >
+                <Ionicons name="pause-circle-outline" size={16} color={warningColor} />
+                <Text style={[styles.syncNoticeText, { color: warningColor }]}>
+                  SINCRONIZZAZIONE IN PAUSA. RIPRENDI LA SYNC O CARICA I PROFILI MANUALMENTE.
+                </Text>
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <Pressable
+                  style={[
+                    styles.syncBtn,
+                    {
+                      flex: 1,
+                      backgroundColor: theme.colors.card,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    loadProfiles();
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="CARICA PROFILI"
+                >
+                  <Ionicons name="refresh-outline" size={15} color={theme.colors.text} />
+                  <Text style={[styles.syncBtnText, { color: theme.colors.text }]} numberOfLines={1}>
+                    CARICA
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  style={[
+                    styles.syncBtn,
+                    {
+                      flex: 1.2,
+                      backgroundColor: theme.colors.primary,
+                      borderColor: theme.colors.primary,
+                    },
+                  ]}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    SyncManager.setPaused(false);
+                    loadProfiles();
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="RIPRENDI SINCRONIZZAZIONE"
+                >
+                  <Ionicons name="play-circle-outline" size={15} color={primaryContrast} />
+                  <Text style={[styles.syncBtnText, { color: primaryContrast }]} numberOfLines={1}>
+                    RIPRENDI SYNC
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
           ) : (
             <View style={{ gap: 12 }}>
               {errorMsg ? (
                 <View
                   style={[
-                    styles.syncNoticeBox,
+                    styles.syncNoticeCard,
                     {
-                      backgroundColor: `${theme.colors.error || '#EF4444'}18`,
-                      borderColor: theme.colors.error || '#EF4444',
+                      backgroundColor: `${isProxyBlocked ? warningColor : errorColor}18`,
+                      borderColor: isProxyBlocked ? warningColor : errorColor,
+                      marginTop: 0,
                     },
                   ]}
                 >
-                  <Ionicons name="alert-circle" size={15} color={theme.colors.error || '#EF4444'} />
-                  <Text style={[styles.syncNoticeText, { color: theme.colors.error || '#EF4444' }]}>
-                    {errorMsg}
-                  </Text>
+                  <View style={styles.syncNoticeHeaderRow}>
+                    <Ionicons
+                      name={isProxyBlocked ? 'shield-outline' : 'alert-circle'}
+                      size={15}
+                      color={isProxyBlocked ? warningColor : errorColor}
+                    />
+                    <Text
+                      style={[
+                        styles.syncNoticeText,
+                        { color: isProxyBlocked ? warningColor : errorColor },
+                      ]}
+                    >
+                      {errorMsg}
+                    </Text>
+                  </View>
+
+                  <View style={styles.syncNoticeActionsRow}>
+                    {isProxyBlocked && !SyncManager.isPaused() ? (
+                      <Pressable
+                        style={[
+                          styles.syncNoticeActionBtn,
+                          {
+                            backgroundColor: warningColor,
+                            borderColor: warningColor,
+                          },
+                        ]}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          SyncManager.setPaused(true);
+                          onClose();
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel="PAUSA SINCRONIZZAZIONE"
+                      >
+                        <Ionicons
+                          name="pause-circle-outline"
+                          size={14}
+                          color={getContrastTextColor(warningColor)}
+                        />
+                        <Text
+                          style={[
+                            styles.syncNoticeActionBtnText,
+                            { color: getContrastTextColor(warningColor) },
+                          ]}
+                        >
+                          PAUSA SYNC
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    <Pressable
+                      style={[
+                        styles.syncNoticeActionBtn,
+                        {
+                          backgroundColor: theme.colors.card,
+                          borderColor: isProxyBlocked ? warningColor : errorColor,
+                        },
+                      ]}
+                      onPress={() => {
+                        Haptics.selectionAsync().catch(() => {});
+                        loadProfiles();
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="RIPROVA"
+                    >
+                      <Ionicons
+                        name="refresh-outline"
+                        size={14}
+                        color={isProxyBlocked ? warningColor : errorColor}
+                      />
+                      <Text
+                        style={[
+                          styles.syncNoticeActionBtnText,
+                          { color: isProxyBlocked ? warningColor : errorColor },
+                        ]}
+                      >
+                        RIPROVA
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
               ) : null}
 

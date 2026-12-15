@@ -189,6 +189,13 @@ function ProfileTabIcon({
     : null;
   const isConnected = syncStatus.isConnected;
   const hasProfile = Boolean(isConnected && (profileInitial || syncStatus.profileId));
+  const isWarningStatus = Boolean(
+    syncStatus.isPaused ||
+      (syncStatus.lastErrorKind === 'proxy_blocked' && !syncStatus.isErrorDismissed)
+  );
+  const statusDotColor = isWarningStatus
+    ? theme.colors.warning || '#F59E0B'
+    : theme.colors.success || '#22C55E';
 
   if (isTablet) {
     if (isConnected && profileInitial) {
@@ -216,7 +223,7 @@ function ProfileTabIcon({
               style={[
                 styles.profileStatusDot,
                 {
-                  backgroundColor: theme.colors.success || '#22C55E',
+                  backgroundColor: statusDotColor,
                   borderColor: theme.colors.background,
                 },
               ]}
@@ -294,7 +301,7 @@ function ProfileTabIcon({
             style={[
               styles.profileStatusDot,
               {
-                backgroundColor: theme.colors.success || '#22C55E',
+                backgroundColor: statusDotColor,
                 borderColor: theme.colors.background,
               },
             ]}
@@ -571,7 +578,7 @@ export default function TabLayout() {
       {/* Quick Profile Modals */}
       <SyncConnectModal
         visible={isConnectModalOpen}
-        initialTab="qr"
+        initialTab="choose"
         theme={theme}
         onClose={() => setIsConnectModalOpen(false)}
         onSuccess={() => {

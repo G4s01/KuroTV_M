@@ -124,6 +124,7 @@ import {
   SyncDevicesCard,
   groupAndSortDevices,
   computeDeviceSummaryCounts,
+  getOtherActiveDevices,
   SyncConnectModal,
   AuthorizeTvModal,
   SyncProfileModal,
@@ -4581,12 +4582,13 @@ console.log('✓ Riprogettazione Modulare "Impostazioni" (Hub & Spoke, 7 Sotto-p
 // -----------------------------------------------------------------------------
 console.log('\n[32/32] Verifica Audit Codebase (Hardening Deep-link, Resilienza Rete, Validazione Checksum OTA, Plugin MainActivity & De-monolizzazione Home)...');
 
-// 1. isSyncAuthError validation
-const { isSyncAuthError } = await import('../src/services/sync/sync-manager');
+// 1. isSyncAuthError & isSyncProxyBlockError validation (HTTP 403 / Cloudflare / HTML never trigger logout)
+const { isSyncAuthError, isSyncProxyBlockError, classifySyncError, KuroSyncHttpError } = await import('../src/services/sync');
 assert.strictEqual(isSyncAuthError(null, 401), true, 'status 401 deve essere auth error');
-assert.strictEqual(isSyncAuthError(null, 403), true, 'status 403 deve essere auth error');
+assert.strictEqual(isSyncAuthError(null, 403), false, 'status 403 NON deve essere auth error (es. blocco Cloudflare/Proxy)');
+assert.strictEqual(isSyncProxyBlockError(null, 403), true, 'status 403 deve essere classificato come proxy_blocked');
 assert.strictEqual(isSyncAuthError('Unauthorized token', 200), true, 'messaggio Unauthorized deve essere auth error');
-assert.strictEqual(isSyncAuthError('Forbidden access', 500), true, 'messaggio Forbidden deve essere auth error');
+assert.strictEqual(isSyncAuthError('Forbidden access', 500), false, 'messaggio Forbidden NON deve causare auto-logout');
 assert.strictEqual(isSyncAuthError('token non valido', undefined), true, 'token non valido deve essere auth error');
 assert.strictEqual(isSyncAuthError('sessione scaduta', undefined), true, 'sessione scaduta deve essere auth error');
 assert.strictEqual(isSyncAuthError('Internal Server Error 500', 500), false, 'errore 500 generico non deve essere auth error');
@@ -7141,6 +7143,19 @@ assert.deepStrictEqual(summarySample, {
   activeWeb: 3,
   profileCount: 3,
 });
+const allSampleDevices = groupedDevicesSample.flatMap((g) =>
+  g.platforms.flatMap((pl) => pl.devices)
+);
+const otherActiveSample = getOtherActiveDevices(allSampleDevices, 'd-b-mob-curr');
+assert.strictEqual(otherActiveSample.length, 5, 'Deve includere tutti i dispositivi attivi tranne il corrente');
+assert(
+  !otherActiveSample.some((d) => d.id === 'd-b-mob-curr'),
+  'getOtherActiveDevices deve escludere il dispositivo corrente'
+);
+assert(
+  !otherActiveSample.some((d) => d.revoked_at !== null),
+  'getOtherActiveDevices deve escludere dispositivi gia revocati'
+);
 
 // 4. Verifiche statiche AGENTS.md sui file UI & rotte creati/modificati
 const syncDevicesCardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/SyncDevicesCard.tsx'), 'utf-8');
@@ -7182,7 +7197,15 @@ assert(!syncDevicesCardSrc.includes('refresh-outline'), 'SyncDevicesCard non dev
 assert(!syncDevicesCardSrc.includes('activeFilter'), 'SyncDevicesCard non deve avere filtri');
 assert(!syncDevicesCardSrc.includes('filterChips'), 'SyncDevicesCard non deve avere filterChips');
 assert(syncDevicesCardSrc.includes('groupAndSortDevices'), 'SyncDevicesCard deve raggruppare per profilo, piattaforma e nome');
-assert(syncDevicesCardSrc.includes('DISCONNETTI TUTTI GLI ACCESSI WEB'), 'SyncDevicesCard deve includere revoca bulk accessi web');
+assert(syncDevicesCardSrc.includes('getOtherActiveDevices'), 'SyncDevicesCard deve filtrare i dispositivi attivi escluso il corrente');
+assert(syncDevicesCardSrc.includes('DISCONNETTI TUTTI'), 'SyncDevicesCard deve esporre il pulsante DISCONNETTI TUTTI');
+assert(!syncDevicesCardSrc.includes('DISCONNETTI TUTTI GLI ACCESSI WEB'), 'SyncDevicesCard non deve piu usare il vecchio pulsante solo-web in basso');
+assert(
+  syncDevicesCardSrc.indexOf('accessibilityLabel="DISCONNETTI TUTTI"') > -1 &&
+    syncDevicesCardSrc.indexOf('accessibilityLabel="DISCONNETTI TUTTI"') <
+      syncDevicesCardSrc.indexOf('profileGroups.map'),
+  'Il pulsante DISCONNETTI TUTTI deve trovarsi in cima prima della lista dispositivi'
+);
 assert(syncDevicesCardSrc.includes('PULISCI DISCONNESSI'), 'SyncDevicesCard deve includere pulizia record disconnessi');
 assert(syncDevicesCardSrc.includes('ELIMINA DEFINITIVAMENTE'), 'SyncDevicesCard deve includere eliminazione definitiva');
 assert(syncDevicesCardSrc.includes('QUESTO DISPOSITIVO'), 'SyncDevicesCard deve evidenziare il dispositivo corrente');
@@ -7607,6 +7630,328 @@ AppStorage.clearPendingSyncMutations();
 AppStorage.clearKnownTombstones();
 
 console.log('✓ Separazione Indipendente Cronologia & Currently Watching verificata con successo.');
+
+// -----------------------------------------------------------------------------
+// [43/43] Verifica Flusso Scelta Login (QR / Manuale), Pulsante Manuale in QR Scanner & Uscita Diretta
+// -----------------------------------------------------------------------------
+console.log('\n[43/43] Verifica Flusso Scelta Login, Pulsante Manuale in QR & Uscita Diretta...');
+
+const qrScannerFlowSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/settings/QrScannerModal.tsx'),
+  'utf-8'
+);
+const syncConnectFlowSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/settings/SyncConnectModal.tsx'),
+  'utf-8'
+);
+const tabLayoutFlowSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'app/(tabs)/_layout.tsx'),
+  'utf-8'
+);
+const settingsHubFlowSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'app/(tabs)/settings.tsx'),
+  'utf-8'
+);
+const rootLayoutFlowSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'app/_layout.tsx'),
+  'utf-8'
+);
+const syncSettingsFlowSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/settings/SyncSettingsCard.tsx'),
+  'utf-8'
+);
+
+assert(qrScannerFlowSrc.includes('onSwitchToManual?: () => void'), 'QrScannerModal deve supportare la prop opzionale onSwitchToManual');
+assert(qrScannerFlowSrc.includes('PROCEDURA MANUALE'), 'QrScannerModal deve mostrare il pulsante PROCEDURA MANUALE in basso');
+assert(!qrScannerFlowSrc.includes('style={styles.qrScannerMaskBottom} pointerEvents="none"'), 'qrScannerMaskBottom non deve bloccare i tocchi con pointerEvents none');
+assert(qrScannerFlowSrc.includes('pointerEvents="box-none"'), 'qrScannerMaskBottom deve usare pointerEvents="box-none"');
+const barcodeBlockMatch = qrScannerFlowSrc.match(/const handleBarcodeScanned = [\s\S]*?\n  \};/);
+assert(barcodeBlockMatch && !barcodeBlockMatch[0].includes('onClose()'), 'handleBarcodeScanned non deve invocare onClose() per non interferire con la chiusura diretta su annulla');
+
+assert(syncConnectFlowSrc.includes("initialTab = 'choose'"), 'SyncConnectModal deve avere initialTab default "choose"');
+assert(syncConnectFlowSrc.includes("activeTab === 'choose'"), 'SyncConnectModal deve renderizzare la schermata iniziale di scelta a due pulsanti');
+assert(syncConnectFlowSrc.includes('ACCEDI CON QR CODE') && syncConnectFlowSrc.includes('ACCEDI MANUALMENTE'), 'La schermata di scelta deve mostrare i due pulsanti QR CODE e MANUALE');
+assert(syncConnectFlowSrc.includes('onClose={handleClose}'), 'Uscire da QrScannerModal deve invocare handleClose senza riaprire il menu di scelta');
+assert(syncConnectFlowSrc.includes('onSwitchToManual={() =>'), 'SyncConnectModal deve passare onSwitchToManual per passare da QR al modulo manuale');
+
+assert(tabLayoutFlowSrc.includes('initialTab="choose"'), 'app/(tabs)/_layout.tsx deve aprire SyncConnectModal in modalita scelta');
+assert(settingsHubFlowSrc.includes('initialTab="choose"'), 'app/(tabs)/settings.tsx deve aprire SyncConnectModal in modalita scelta');
+assert(rootLayoutFlowSrc.includes('initialTab="choose"'), 'app/_layout.tsx deve aprire SyncConnectModal in modalita scelta');
+assert(
+  syncSettingsFlowSrc.includes("setConnectModalInitialTab('qr')") &&
+    syncSettingsFlowSrc.includes("setConnectModalInitialTab('manual')"),
+  'SyncSettingsCard deve preservare accesso diretto QR e Manuale dai suoi pulsanti dedicati'
+);
+
+console.log('✓ Flusso Scelta Login, Pulsante Manuale in QR & Uscita Diretta verificati con successo.');
+
+// -----------------------------------------------------------------------------
+// [44/44] Verifica Resilienza KuroSync su Blocchi Cloudflare/Proxy (403/HTML), Pausa Sync & Ignora Errore
+// -----------------------------------------------------------------------------
+console.log('\n[44/44] Verifica Resilienza KuroSync su Blocchi Cloudflare/Proxy, Pausa Sync & Ignora Errore...');
+
+// 1. Verifica classificazione KuroSyncHttpError su risposte Cloudflare HTML 403, Proxy HTML 401 e KuroTV_S JSON 401
+const cfClient = new KuroSyncClient({ baseUrl: 'https://my-local-sync.example.com', deviceToken: 'tok-vpn-1' });
+const savedFetchCf = (globalThis as any).fetch;
+try {
+  // 1a. Cloudflare WAF Geo-Block (HTTP 403 + HTML + cf-ray)
+  (globalThis as any).fetch = async () =>
+    ({
+      ok: false,
+      status: 403,
+      headers: {
+        get: (h: string) => {
+          const k = h.toLowerCase();
+          if (k === 'server') return 'cloudflare';
+          if (k === 'cf-ray') return '8f1234567890abcd-FRA';
+          if (k === 'content-type') return 'text/html; charset=UTF-8';
+          return null;
+        },
+      },
+      text: async () =>
+        '<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body>Sorry, you have been blocked (error code: 1020)</body></html>',
+    }) as any;
+
+  let caughtCfErr: any = null;
+  try {
+    await cfClient.pullDelta(0);
+  } catch (e) {
+    caughtCfErr = e;
+  }
+  assert(caughtCfErr instanceof KuroSyncHttpError, 'KuroSyncClient deve lanciare KuroSyncHttpError su blocco Cloudflare');
+  assert.strictEqual(caughtCfErr.status, 403);
+  assert.strictEqual(caughtCfErr.isProxyBlock, true, 'Risposta 403 Cloudflare HTML deve impostare isProxyBlock=true');
+  assert.strictEqual(caughtCfErr.isHtmlResponse, true, 'Risposta HTML deve impostare isHtmlResponse=true');
+  assert.strictEqual(isSyncAuthError(caughtCfErr), false, 'Blocco Cloudflare 403 NON deve mai risultare auth error');
+  assert.strictEqual(classifySyncError(caughtCfErr), 'proxy_blocked', 'classifySyncError deve restituire proxy_blocked');
+
+  // 1b. Cloudflare Access / Reverse Proxy HTML 401
+  (globalThis as any).fetch = async () =>
+    ({
+      ok: false,
+      status: 401,
+      headers: {
+        get: (h: string) => (h.toLowerCase() === 'content-type' ? 'text/html' : null),
+      },
+      text: async () => '<html><body>Sign in to Cloudflare Access</body></html>',
+    }) as any;
+
+  let caughtHtml401: any = null;
+  try {
+    await cfClient.pullDelta(0);
+  } catch (e) {
+    caughtHtml401 = e;
+  }
+  assert(caughtHtml401 instanceof KuroSyncHttpError);
+  assert.strictEqual(caughtHtml401.isProxyBlock, true, '401 HTML da proxy deve impostare isProxyBlock=true');
+  assert.strictEqual(isSyncAuthError(caughtHtml401), false, '401 HTML da proxy NON deve sloggare il token KuroSync');
+
+  // 1c. Risposta JSON reale KuroTV_S 401 (Invalid or revoked token)
+  (globalThis as any).fetch = async () =>
+    ({
+      ok: false,
+      status: 401,
+      headers: {
+        get: (h: string) => (h.toLowerCase() === 'content-type' ? 'application/json' : null),
+      },
+      text: async () => JSON.stringify({ error: 'Unauthorized', message: 'Invalid or revoked token' }),
+    }) as any;
+
+  let caughtReal401: any = null;
+  try {
+    await cfClient.pullDelta(0);
+  } catch (e) {
+    caughtReal401 = e;
+  }
+  assert(caughtReal401 instanceof KuroSyncHttpError);
+  assert.strictEqual(caughtReal401.isProxyBlock, false);
+  assert.strictEqual(caughtReal401.isKuroSyncJson, true);
+  assert.strictEqual(isSyncAuthError(caughtReal401), true, '401 JSON KuroTV_S deve essere riconosciuto come auth error');
+} finally {
+  (globalThis as any).fetch = savedFetchCf;
+}
+
+// 2. Verifica runtime SyncManager sotto blocco VPN/Cloudflare 403:
+//    - zero auto-logout, credenziali e coda mutazioni intatte
+//    - nessun retry inutile (1 solo tentativo)
+//    - attivazione automatica soppressione background + dismissError + setPaused
+SyncManager.cancelAutoSync();
+SyncManager.stopPeriodicSync();
+AppStorage.setString(StorageKeys.SYNC_SERVER_URL, 'https://vpn-blocked.example.com');
+AppStorage.setString('sync.server_url_backup', 'https://vpn-blocked.example.com');
+AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, 'tok-preserve-vpn-403');
+AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, 'prof-vpn-1');
+AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, 'Marco');
+AppStorage.setSyncPaused(false);
+AppStorage.clearPendingSyncMutations();
+AppStorage.clearPendingSyncDeletions();
+AppStorage.clearKnownTombstones();
+AppStorage.setObject(StorageKeys.FAVORITES, []);
+
+// Accoda una mutazione locale prima del tentativo fallito
+AppStorage.toggleFavorite({
+  id: 'vpn-fav-1',
+  title: 'Test VPN Offline',
+  thumbnail: '',
+  link: '/play/vpn-fav-1',
+  genres: [],
+});
+
+let cfFetchCalls = 0;
+const savedFetchVpn = (globalThis as any).fetch;
+(globalThis as any).fetch = async () => {
+  cfFetchCalls += 1;
+  return {
+    ok: false,
+    status: 403,
+    headers: {
+      get: (h: string) => {
+        const k = h.toLowerCase();
+        if (k === 'server') return 'cloudflare';
+        if (k === 'cf-ray') return '9a1122334455-AMS';
+        if (k === 'content-type') return 'text/html';
+        return null;
+      },
+    },
+    text: async () => '<html><body>Attention Required! | Cloudflare (error code: 1020)</body></html>',
+  } as any;
+};
+
+try {
+  // Startup sync con 403 Cloudflare: deve fallire al 1° tentativo senza retry e senza logout
+  const startupVpnRes = await SyncManager.performFullSyncWithRetries(2, undefined, { manual: true });
+  assert.strictEqual(startupVpnRes.ok, false);
+  assert.strictEqual(startupVpnRes.wasLoggedOut, false, '403 Cloudflare NON deve disconnettere il dispositivo');
+  assert.strictEqual(startupVpnRes.isProxyBlocked, true, '403 Cloudflare deve segnalare isProxyBlocked=true');
+  assert.strictEqual(cfFetchCalls, 1, 'Su proxy_blocked deterministico non devono partire retry inutili');
+  assert.strictEqual(SyncManager.isConnected(), true, 'Token e connessione devono restare attivi dopo blocco 403');
+  assert.strictEqual(AppStorage.getString(StorageKeys.SYNC_DEVICE_TOKEN), 'tok-preserve-vpn-403');
+  assert.strictEqual(SyncManager.isBackgroundSyncSuppressed(), true, 'Soppressione background deve attivarsi su blocco proxy');
+  assert(
+    AppStorage.getPendingSyncMutations().favorites?.some((f: any) => f.id === 'vpn-fav-1'),
+    'Le mutazioni locali in coda devono essere preservate dopo il blocco 403'
+  );
+
+  // Con soppressione attiva, pullDeltaIfNeeded NON deve chiamare la rete
+  const callsBeforePullSkip = cfFetchCalls;
+  const skippedPull = await SyncManager.pullDeltaIfNeeded(0);
+  assert.strictEqual(skippedPull.skipped, true, 'pullDeltaIfNeeded deve saltare la rete durante soppressione');
+  assert.strictEqual(cfFetchCalls, callsBeforePullSkip, 'Nessuna chiamata fetch quando background sync è soppresso');
+
+  // listProfilesWithRetries su 403 Cloudflare: nessun logout
+  const profVpnRes = await SyncManager.listProfilesWithRetries(2);
+  assert.strictEqual(profVpnRes.ok, false);
+  assert.strictEqual(profVpnRes.wasLoggedOut, false, 'listProfilesWithRetries su 403 NON deve sloggare');
+  assert.strictEqual(profVpnRes.isProxyBlocked, true);
+  assert.strictEqual(SyncManager.isConnected(), true);
+
+  // dismissError deve nascondere l'errore mantenendo la soppressione in background
+  SyncManager.dismissError();
+  const dismissedStatus = SyncManager.getStatus();
+  assert.strictEqual(dismissedStatus.isErrorDismissed, true, 'dismissError deve marcare isErrorDismissed=true');
+  assert.strictEqual(dismissedStatus.isAutoSyncSuppressed, true, 'dismissError deve mantenere isAutoSyncSuppressed=true');
+
+  // Test Modalità Pausa Sync + salvataggio offline dei progressi playback nella coda MMKV
+  SyncManager.setPaused(true);
+  assert.strictEqual(SyncManager.isPaused(), true, 'setPaused(true) deve persistere la pausa in AppStorage');
+  assert.strictEqual(AppStorage.isSyncPaused(), true);
+  assert.strictEqual(SyncManager.getStatus().isPaused, true);
+
+  const callsDuringPause = cfFetchCalls;
+  await SyncManager.recordPlaybackProgress(
+    {
+      animeId: 'vpn-anime-play',
+      animeTitle: 'Anime In VPN',
+      thumbnail: '',
+      episodeId: 'ep-vpn-3',
+      episodeNumber: 3,
+      currentTime: 320,
+      duration: 1440,
+    },
+    true
+  );
+  assert.strictEqual(cfFetchCalls, callsDuringPause, 'In pausa sync NON deve inviare richieste di rete su playback flush');
+  assert(
+    AppStorage.getPendingSyncMutations().watchProgress?.some(
+      (p: any) => p.animeId === 'vpn-anime-play' && p.episodeNumber === 3
+    ),
+    'In pausa sync i progressi playback devono comunque essere committati nella coda MMKV'
+  );
+
+  // Simulazione disattivazione VPN + ripresa sync
+  let pushAfterResumeSeen = false;
+  (globalThis as any).fetch = async (url: string) => {
+    if (url.includes('/api/sync/pull')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          serverTime: 900000,
+          deltas: {
+            favorites: [],
+            continueWatching: [],
+            watchHistory: [],
+            watchProgress: [],
+            sharedSettings: {},
+            searchHistory: [],
+          },
+          tombstones: [],
+        }),
+      } as any;
+    }
+    if (url.includes('/api/sync/push')) {
+      pushAfterResumeSeen = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, serverTime: 900001, appliedCount: 2 }),
+      } as any;
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) } as any;
+  };
+
+  SyncManager.setPaused(false);
+  assert.strictEqual(SyncManager.isPaused(), false);
+  // Attendi il sync automatico attivato dalla ripresa
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  SyncManager.stopPeriodicSync();
+  assert.strictEqual(pushAfterResumeSeen, true, 'Alla ripresa della sync la coda accodata durante la pausa/VPN deve essere inviata');
+  const resumedStatus = SyncManager.getStatus();
+  assert.strictEqual(resumedStatus.lastError, null, 'Dopo sync riuscito lastError deve tornare null');
+  assert.strictEqual(resumedStatus.isAutoSyncSuppressed, false, 'Dopo sync riuscito soppressione deve azzerarsi');
+} finally {
+  (globalThis as any).fetch = savedFetchVpn;
+  await SyncManager.disconnect();
+}
+
+// 3. Verifica statica UI per Pausa Sync, Ignora Errore e Prompt non distruttivo
+const syncCardVpnSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/settings/SyncSettingsCard.tsx'),
+  'utf-8'
+);
+const syncProfileVpnSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/components/settings/SyncProfileModal.tsx'),
+  'utf-8'
+);
+const rootLayoutVpnSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'app/_layout.tsx'),
+  'utf-8'
+);
+const settingsHubVpnSrc = fs.readFileSync(
+  path.resolve(process.cwd(), 'app/(tabs)/settings.tsx'),
+  'utf-8'
+);
+
+assert(syncCardVpnSrc.includes('PAUSA SINCRONIZZAZIONE'), 'SyncSettingsCard deve esporre il toggle PAUSA SINCRONIZZAZIONE');
+assert(syncCardVpnSrc.includes('IGNORA'), 'SyncSettingsCard deve esporre il pulsante IGNORA sugli errori');
+assert(syncCardVpnSrc.includes('IN PAUSA'), 'SyncSettingsCard deve mostrare lo stato IN PAUSA');
+assert(syncProfileVpnSrc.includes('isProxyBlocked'), 'SyncProfileModal deve gestire isProxyBlocked senza sloggare');
+assert(syncProfileVpnSrc.includes('RIPRENDI SYNC'), 'SyncProfileModal deve permettere di riprendere la sync se in pausa');
+assert(rootLayoutVpnSrc.includes('proxyBlockPrompt'), 'app/_layout.tsx deve mostrare proxyBlockPrompt non distruttivo');
+assert(rootLayoutVpnSrc.includes('isBackgroundSyncSuppressed'), 'app/_layout.tsx deve rispettare isBackgroundSyncSuppressed su AppState active');
+assert(settingsHubVpnSrc.includes('IN PAUSA'), 'settings.tsx Hub Hero deve mostrare stato IN PAUSA');
+
+console.log('✓ Resilienza KuroSync su Blocchi Cloudflare/Proxy, Pausa Sync & Ignora Errore verificati con successo.');
 
 // -----------------------------------------------------------------------------
 // Fine Test

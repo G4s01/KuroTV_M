@@ -42,13 +42,35 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
   const router = useRouter();
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => SyncManager.getStatus());
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
-  const [connectModalInitialTab, setConnectModalInitialTab] = useState<'qr' | 'manual'>('qr');
+  const [connectModalInitialTab, setConnectModalInitialTab] = useState<'choose' | 'qr' | 'manual'>('choose');
   const [isAuthorizeTvModalOpen, setIsAuthorizeTvModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isDisconnectConfirmOpen, setIsDisconnectConfirmOpen] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
 
   const primaryContrast = getContrastTextColor(theme.colors.primary);
+  const warningColor = theme.colors.warning || '#F59E0B';
+  const successColor = theme.colors.success || '#10B981';
+  const errorColor = theme.colors.error || '#EF4444';
+
+  const isProxyBlockedVisible = Boolean(
+    syncStatus.isConnected &&
+      !syncStatus.isPaused &&
+      syncStatus.lastErrorKind === 'proxy_blocked' &&
+      !syncStatus.isErrorDismissed
+  );
+  const statusPillColor = !syncStatus.isConnected
+    ? theme.colors.textMuted
+    : syncStatus.isPaused || isProxyBlockedVisible
+      ? warningColor
+      : successColor;
+  const statusPillText = !syncStatus.isConnected
+    ? 'NON ATTIVO'
+    : syncStatus.isPaused
+      ? 'IN PAUSA'
+      : isProxyBlockedVisible
+        ? 'BLOCCATO (PROXY)'
+        : 'CONNESSO';
 
   useEffect(() => {
     const unsub = SyncManager.addSyncListener((status) => {
@@ -60,7 +82,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
   const handleSyncNow = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setSyncFeedback(null);
-    const res = await SyncManager.performFullSync();
+    const res = await SyncManager.performFullSync(undefined, false, { manual: true });
     if (res.ok) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setSyncFeedback(
@@ -72,6 +94,17 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
       setSyncFeedback(res.error || 'ERRORE DI SINCRONIZZAZIONE');
       setTimeout(() => setSyncFeedback(null), 4000);
     }
+  };
+
+  const handleTogglePause = () => {
+    Haptics.selectionAsync().catch(() => {});
+    setSyncFeedback(null);
+    SyncManager.setPaused(!syncStatus.isPaused);
+  };
+
+  const handleDismissError = () => {
+    Haptics.selectionAsync().catch(() => {});
+    SyncManager.dismissError();
   };
 
   const handleDisconnectConfirm = async () => {
@@ -91,9 +124,17 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
       <View style={styles.syncHeaderRow}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <Ionicons
-            name={syncStatus.isConnected ? 'cloud-done-outline' : 'cloud-offline-outline'}
+            name={
+              !syncStatus.isConnected
+                ? 'cloud-offline-outline'
+                : syncStatus.isPaused
+                  ? 'pause-circle-outline'
+                  : isProxyBlockedVisible
+                    ? 'shield-outline'
+                    : 'cloud-done-outline'
+            }
             size={18}
-            color={syncStatus.isConnected ? theme.colors.success || '#10B981' : theme.colors.textMuted}
+            color={statusPillColor}
           />
           <Text style={[styles.cardTitle, { color: theme.colors.text, marginBottom: 0 }]}>
             KUROSYNC
@@ -105,12 +146,8 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
           style={[
             styles.syncStatusPill,
             {
-              backgroundColor: syncStatus.isConnected
-                ? `${theme.colors.success || '#10B981'}18`
-                : `${theme.colors.textMuted}18`,
-              borderColor: syncStatus.isConnected
-                ? theme.colors.success || '#10B981'
-                : theme.colors.border,
+              backgroundColor: `${statusPillColor}18`,
+              borderColor: syncStatus.isConnected ? statusPillColor : theme.colors.border,
             },
           ]}
         >
@@ -118,9 +155,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
             style={[
               styles.syncStatusDot,
               {
-                backgroundColor: syncStatus.isConnected
-                  ? theme.colors.success || '#10B981'
-                  : theme.colors.textMuted,
+                backgroundColor: statusPillColor,
               },
             ]}
           />
@@ -128,13 +163,11 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
             style={[
               styles.syncStatusPillText,
               {
-                color: syncStatus.isConnected
-                  ? theme.colors.success || '#10B981'
-                  : theme.colors.textMuted,
+                color: statusPillColor,
               },
             ]}
           >
-            {syncStatus.isConnected ? 'CONNESSO' : 'NON ATTIVO'}
+            {statusPillText}
           </Text>
         </View>
       </View>
@@ -214,6 +247,80 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
             </Text>
           </View>
 
+          {/* Pending Local Queue (when offline / paused / under VPN) */}
+          {syncStatus.pendingCount > 0 ? (
+            <View style={[styles.syncRow, { borderBottomColor: theme.colors.border }]}>
+              <Text style={[styles.syncRowLabel, { color: theme.colors.textMuted }]}>
+                MODIFICHE IN CODA
+              </Text>
+              <Text style={[styles.syncRowValue, { color: warningColor }]}>
+                {syncStatus.pendingCount} IN ATTESA
+              </Text>
+            </View>
+          ) : null}
+
+          {/* Pause Sync Toggle Row */}
+          <Pressable
+            style={[
+              styles.syncPauseRow,
+              {
+                backgroundColor: theme.colors.card,
+                borderColor: syncStatus.isPaused ? warningColor : theme.colors.border,
+              },
+            ]}
+            onPress={handleTogglePause}
+            accessibilityRole="switch"
+            accessibilityLabel="PAUSA SINCRONIZZAZIONE"
+            accessibilityState={{ checked: syncStatus.isPaused }}
+          >
+            <View style={styles.syncPauseLeft}>
+              <Ionicons
+                name={syncStatus.isPaused ? 'pause-circle' : 'pause-circle-outline'}
+                size={20}
+                color={syncStatus.isPaused ? warningColor : theme.colors.textMuted}
+              />
+              <View style={styles.syncPauseTextBox}>
+                <Text style={[styles.syncPauseTitle, { color: theme.colors.text }]}>
+                  PAUSA SINCRONIZZAZIONE
+                </Text>
+                <Text
+                  style={[
+                    styles.syncPauseSubtitle,
+                    { color: syncStatus.isPaused ? warningColor : theme.colors.textMuted },
+                  ]}
+                  numberOfLines={2}
+                >
+                  {syncStatus.isPaused
+                    ? 'SOSPESA (VPN / OFFLINE) • DATI SALVATI IN CODA'
+                    : 'SOSPENDI SYNC AUTOMATICI QUANDO SEI SOTTO VPN'}
+                </Text>
+              </View>
+            </View>
+
+            <View
+              style={[
+                styles.syncSwitchPill,
+                {
+                  backgroundColor: syncStatus.isPaused ? warningColor : theme.colors.surface,
+                  borderColor: syncStatus.isPaused ? warningColor : theme.colors.border,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.syncSwitchPillText,
+                  {
+                    color: syncStatus.isPaused
+                      ? getContrastTextColor(warningColor)
+                      : theme.colors.textMuted,
+                  },
+                ]}
+              >
+                {syncStatus.isPaused ? 'ON' : 'OFF'}
+              </Text>
+            </View>
+          </Pressable>
+
           {/* Dedicated Devices & Access Management Entry */}
           <Pressable
             style={({ pressed }) => [
@@ -243,7 +350,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
             <Ionicons name="chevron-forward" size={18} color={theme.colors.textMuted} />
           </Pressable>
 
-          {/* Feedback or error notice */}
+          {/* Feedback or dismissible error notice */}
           {syncFeedback ? (
             <View
               style={[
@@ -259,20 +366,92 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
                 {syncFeedback}
               </Text>
             </View>
-          ) : syncStatus.lastError ? (
+          ) : syncStatus.lastError && !syncStatus.isErrorDismissed ? (
             <View
               style={[
-                styles.syncNoticeBox,
+                styles.syncNoticeCard,
                 {
-                  backgroundColor: `${theme.colors.error || '#EF4444'}18`,
-                  borderColor: theme.colors.error || '#EF4444',
+                  backgroundColor: `${isProxyBlockedVisible ? warningColor : errorColor}18`,
+                  borderColor: isProxyBlockedVisible ? warningColor : errorColor,
                 },
               ]}
             >
-              <Ionicons name="alert-circle" size={15} color={theme.colors.error || '#EF4444'} />
-              <Text style={[styles.syncNoticeText, { color: theme.colors.error || '#EF4444' }]}>
-                {syncStatus.lastError}
-              </Text>
+              <View style={styles.syncNoticeHeaderRow}>
+                <Ionicons
+                  name={isProxyBlockedVisible ? 'shield-outline' : 'alert-circle'}
+                  size={16}
+                  color={isProxyBlockedVisible ? warningColor : errorColor}
+                />
+                <Text
+                  style={[
+                    styles.syncNoticeText,
+                    { color: isProxyBlockedVisible ? warningColor : errorColor },
+                  ]}
+                >
+                  {syncStatus.lastError}
+                </Text>
+              </View>
+
+              <View style={styles.syncNoticeActionsRow}>
+                {isProxyBlockedVisible && !syncStatus.isPaused ? (
+                  <Pressable
+                    style={[
+                      styles.syncNoticeActionBtn,
+                      {
+                        backgroundColor: warningColor,
+                        borderColor: warningColor,
+                      },
+                    ]}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      SyncManager.setPaused(true);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="PAUSA SINCRONIZZAZIONE"
+                  >
+                    <Ionicons
+                      name="pause-circle-outline"
+                      size={14}
+                      color={getContrastTextColor(warningColor)}
+                    />
+                    <Text
+                      style={[
+                        styles.syncNoticeActionBtnText,
+                        { color: getContrastTextColor(warningColor) },
+                      ]}
+                    >
+                      PAUSA SYNC
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                <Pressable
+                  style={[
+                    styles.syncNoticeActionBtn,
+                    {
+                      backgroundColor: theme.colors.card,
+                      borderColor: isProxyBlockedVisible ? warningColor : errorColor,
+                    },
+                  ]}
+                  onPress={handleDismissError}
+                  accessibilityRole="button"
+                  accessibilityLabel="IGNORA ERRORE"
+                >
+                  <Ionicons
+                    name="close-circle-outline"
+                    size={14}
+                    color={isProxyBlockedVisible ? warningColor : errorColor}
+                  />
+                  <Text
+                    style={[
+                      styles.syncNoticeActionBtnText,
+                      { color: isProxyBlockedVisible ? warningColor : errorColor },
+                    ]}
+                  >
+                    IGNORA
+                  </Text>
+                </Pressable>
+              </View>
             </View>
           ) : null}
 
@@ -474,6 +653,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
           setTimeout(() => setSyncFeedback(null), 3500);
         }}
         onProposeLogin={() => {
+          setConnectModalInitialTab('choose');
           setIsConnectModalOpen(true);
         }}
       />
