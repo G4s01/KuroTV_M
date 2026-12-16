@@ -146,12 +146,14 @@ export const MalSettingsModal: React.FC<MalSettingsModalProps> = ({
 
   const handleToggleWatchingThreshold = React.useCallback(() => {
     Haptics.selectionAsync().catch(() => {});
+    const nextEnabled = !settings.watchingThresholdEnabled;
     const next = saveMalSettings({
-      watchingThresholdEnabled: !settings.watchingThresholdEnabled,
+      watchingThresholdEnabled: nextEnabled,
+      ...(nextEnabled && settings.autoSyncMode === 'off' ? { autoSyncMode: 'episodes' } : {}),
     });
     setSettings(next);
     onSettingsChanged?.();
-  }, [settings.watchingThresholdEnabled, onSettingsChanged]);
+  }, [settings.watchingThresholdEnabled, settings.autoSyncMode, onSettingsChanged]);
 
   const handleStepWatchingThreshold = React.useCallback(
     (delta: number) => {
@@ -372,8 +374,12 @@ export const MalSettingsModal: React.FC<MalSettingsModalProps> = ({
                     },
                   ]}
                   onPress={handleToggleWatchingThreshold}
+                  disabled={settings.autoSyncMode === 'completed_only'}
                   accessibilityRole="switch"
-                  accessibilityState={{ checked: settings.watchingThresholdEnabled }}
+                  accessibilityState={{
+                    checked: settings.watchingThresholdEnabled,
+                    disabled: settings.autoSyncMode === 'completed_only',
+                  }}
                   accessibilityLabel="ABILITA SOGLIA EPISODI PER IN CORSO"
                 >
                   <View style={styles.diffBody}>

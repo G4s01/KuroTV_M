@@ -36,6 +36,7 @@ import { AppStorage, type PlayerTapDelayMs } from '@/services/storage';
 import { SyncManager } from '@/services/sync';
 import { DownloadService, type DownloadStatus } from '@/services/downloads';
 import {
+  MalAuthService,
   MalSyncService,
   getMappedMalIdForAnime,
   recordAnimeMalMapping,
@@ -173,7 +174,9 @@ export default function VideoPlayerScreen() {
   const detailLoadedRef = React.useRef(false);
   const loadedAnimeIdRef = React.useRef<string>('');
   const malIdRef = React.useRef<number | null>(null);
-  const pureMalIdRef = React.useRef<number | null>(null);
+  const pureMalIdRef = React.useRef<number | null>(getMappedMalIdForAnime(animeId));
+  const completedEpisodeNumberRef = React.useRef<number | null>(null);
+  const malDetailRetryPromiseRef = React.useRef<Promise<number | null> | null>(null);
 
   // Resume from saved position or navigation param
   const initialResumePosition = React.useMemo(() => {
@@ -197,6 +200,73 @@ export default function VideoPlayerScreen() {
   React.useEffect(() => {
     thumbnailRef.current = thumbnail;
   }, [thumbnail]);
+
+  const triggerMalAutoSyncIfCompleted = React.useCallback(
+    (epNum: number, malIdCandidate?: number | null) => {
+      if (!animeId || !Number.isInteger(epNum) || epNum <= 0) return;
+
+      const dispatchSync = (resolvedMalId: number) => {
+        MalSyncService.maybeAutoSyncOnEpisodeComplete({
+          animeId,
+          malId: resolvedMalId,
+          episodeNumber: epNum,
+          title: animeTitle,
+          totalEpisodes: totalEpisodesRef.current,
+          isOngoingSeries: isOngoingRef.current,
+        }).catch(() => {});
+      };
+
+      const immediateMalId = malIdCandidate || pureMalIdRef.current || getMappedMalIdForAnime(animeId);
+      if (immediateMalId && immediateMalId > 0) {
+        dispatchSync(immediateMalId);
+        return;
+      }
+
+      if (malDetailRetryPromiseRef.current) {
+        malDetailRetryPromiseRef.current
+          .then((resolved) => {
+            if (resolved && resolved > 0 && completedEpisodeNumberRef.current === epNum) {
+              dispatchSync(resolved);
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      malDetailRetryPromiseRef.current = AnimeWorldScraper.getAnimeDetail(animeId)
+        .then((detail) => {
+          if (detail) {
+            detailLoadedRef.current = true;
+            loadedAnimeIdRef.current = animeId;
+            const statusStr = (detail.status || detail.state || '').toLowerCase();
+            const totalStr = String(detail.totalEpisodes || '').trim();
+            isOngoingRef.current =
+              totalStr.includes('?') || statusStr.includes('in corso') || statusStr.includes('ongoing');
+            if (detail.episodes && Array.isArray(detail.episodes)) {
+              totalEpisodesRef.current = detail.totalEpisodes ?? detail.episodes.length;
+            }
+            if (typeof detail.malId === 'number' && Number.isFinite(detail.malId) && detail.malId > 0) {
+              pureMalIdRef.current = Math.floor(detail.malId);
+              recordAnimeMalMapping(detail);
+            }
+          }
+          return pureMalIdRef.current || getMappedMalIdForAnime(animeId);
+        })
+        .catch(() => getMappedMalIdForAnime(animeId))
+        .finally(() => {
+          malDetailRetryPromiseRef.current = null;
+        });
+
+      malDetailRetryPromiseRef.current
+        .then((resolved) => {
+          if (resolved && resolved > 0 && completedEpisodeNumberRef.current === epNum) {
+            dispatchSync(resolved);
+          }
+        })
+        .catch(() => {});
+    },
+    [animeId, animeTitle]
+  );
 
   const saveProgress = React.useCallback(
     (pos: number, dur?: number) => {
@@ -224,29 +294,23 @@ export default function VideoPlayerScreen() {
           : undefined,
       });
 
+      const pct = currentDuration > 0 ? Math.round((pos / currentDuration) * 100) : 0;
       const crossedCompletionThreshold =
         currentDuration > 0 &&
-        (pos / currentDuration >= 0.9 ||
+        (pct >= 90 ||
+          pos / currentDuration >= 0.9 ||
           (currentDuration - pos <= (AppStorage.getEndingThreshold() || 90) && pos > 30));
 
-      if (savedItem?.isCompleted === true && crossedCompletionThreshold) {
-        const resolvedMalId = pureMalIdRef.current || getMappedMalIdForAnime(animeId);
-        if (resolvedMalId && resolvedMalId > 0) {
-          MalSyncService.maybeAutoSyncOnEpisodeComplete({
-            animeId,
-            malId: resolvedMalId,
-            episodeNumber: savedItem.episodeNumber,
-            title: animeTitle,
-            totalEpisodes: totalEpisodesRef.current,
-            isOngoingSeries: isOngoingRef.current,
-          }).catch(() => {});
-        }
+      if (savedItem?.isCompleted === true && (crossedCompletionThreshold || hasEndedRef.current)) {
+        completedEpisodeNumberRef.current = savedItem.episodeNumber;
+        triggerMalAutoSyncIfCompleted(savedItem.episodeNumber);
       }
 
       if (SyncManager.isConnected()) {
         const isCompleted =
           currentDuration > 0 &&
-          (pos / currentDuration >= 0.9 ||
+          (pct >= 90 ||
+            pos / currentDuration >= 0.9 ||
             currentDuration - pos <= (AppStorage.getEndingThreshold() || 90));
         SyncManager.recordPlaybackProgress(
           {
@@ -276,7 +340,7 @@ export default function VideoPlayerScreen() {
 
       lastSavedTimeRef.current = pos;
     },
-    [animeId, animeTitle, episodeId, episodeNumber, episodeDataId, serverId]
+    [animeId, animeTitle, episodeId, episodeNumber, episodeDataId, serverId, triggerMalAutoSyncIfCompleted]
   );
 
   // Cumulative skip feedback
@@ -843,6 +907,9 @@ export default function VideoPlayerScreen() {
         saveProgressRef.current(currentTimeRef.current, durationRef.current);
       }
       SyncManager.flushPlaybackProgress().catch(() => {});
+      if (MalAuthService.isConnected() && MalSyncService.getPendingUpdatesCount() > 0) {
+        MalSyncService.flushPendingUpdates().catch(() => {});
+      }
     };
   }, [player]);
 
@@ -1163,6 +1230,7 @@ export default function VideoPlayerScreen() {
     autoSkippedIdsRef.current.clear();
     skipTriggeredTimeRef.current = 0;
     lastOverlayOpenTapRef.current = null;
+    completedEpisodeNumberRef.current = null;
     clearPendingTapOpen();
   }, [episodeId, episodeNumber, params.orientation, initialResumePosition, clearPendingTapOpen]);
 
@@ -1172,8 +1240,9 @@ export default function VideoPlayerScreen() {
       try {
         if (loadedAnimeIdRef.current !== animeId) {
           detailLoadedRef.current = false;
-          pureMalIdRef.current = null;
+          pureMalIdRef.current = getMappedMalIdForAnime(animeId);
           malIdRef.current = null;
+          malDetailRetryPromiseRef.current = null;
         }
         if (!detailLoadedRef.current && animeId) {
           const detail = await AnimeWorldScraper.getAnimeDetail(animeId);
@@ -1210,11 +1279,14 @@ export default function VideoPlayerScreen() {
               pureMalIdRef.current = Math.floor(detail.malId);
               recordAnimeMalMapping(detail);
             } else {
-              pureMalIdRef.current = null;
+              pureMalIdRef.current = getMappedMalIdForAnime(animeId);
             }
             const malId = detail.malId || detail.anilistId;
             if (malId) {
               malIdRef.current = Number(malId);
+            }
+            if (completedEpisodeNumberRef.current !== null) {
+              triggerMalAutoSyncIfCompleted(completedEpisodeNumberRef.current);
             }
           }
         }
@@ -1236,7 +1308,7 @@ export default function VideoPlayerScreen() {
     if (animeId && episodeNumber) {
       loadMetadataAndAniSkip();
     }
-  }, [animeId, episodeNumber, episodeId]);
+  }, [animeId, episodeNumber, episodeId, triggerMalAutoSyncIfCompleted]);
 
   // Auto-hide controls after 4 seconds of inactivity
   const resetControlsTimer = React.useCallback(() => {

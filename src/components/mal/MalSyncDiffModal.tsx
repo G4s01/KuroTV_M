@@ -78,8 +78,14 @@ export const MalSyncDiffModal: React.FC<MalSyncDiffModalProps> = ({
   const primaryContrast = getContrastTextColor(theme.colors.primary);
 
   const [proposals, setProposals] = React.useState<MalSyncProposal[]>([]);
+  const [unmappedItems, setUnmappedItems] = React.useState<MalUnmappedLocalSeries[]>([]);
   const [unmappedExpanded, setUnmappedExpanded] = React.useState(false);
   const [isConfirmVisible, setIsConfirmVisible] = React.useState(false);
+  const [removeTarget, setRemoveTarget] = React.useState<
+    | { type: 'proposal'; item: MalSyncProposal }
+    | { type: 'unmapped'; item: MalUnmappedLocalSeries }
+    | null
+  >(null);
   const [isApplying, setIsApplying] = React.useState(false);
   const [applyError, setApplyError] = React.useState<string | null>(null);
 
@@ -89,6 +95,12 @@ export const MalSyncDiffModal: React.FC<MalSyncDiffModalProps> = ({
     } else {
       setProposals([]);
     }
+    if (diff?.unmapped) {
+      setUnmappedItems(diff.unmapped.map((u) => ({ ...u })));
+    } else {
+      setUnmappedItems([]);
+    }
+    setRemoveTarget(null);
     setApplyError(null);
   }, [diff, isVisible]);
 
@@ -135,6 +147,32 @@ export const MalSyncDiffModal: React.FC<MalSyncDiffModalProps> = ({
     [onIgnoredChanged]
   );
 
+  const handleRequestRemoveProposal = React.useCallback((proposal: MalSyncProposal) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setRemoveTarget({ type: 'proposal', item: proposal });
+  }, []);
+
+  const handleRequestRemoveUnmapped = React.useCallback((item: MalUnmappedLocalSeries) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setRemoveTarget({ type: 'unmapped', item });
+  }, []);
+
+  const handleConfirmRemoveFromQueue = React.useCallback(() => {
+    const target = removeTarget;
+    setRemoveTarget(null);
+    if (!target) return;
+
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    if (target.type === 'proposal') {
+      MalSyncService.removeProposalFromQueue(target.item);
+      setProposals((prev) => prev.filter((p) => p.malId !== target.item.malId));
+    } else {
+      MalSyncService.removeUnmappedSeriesFromQueue(target.item.animeId);
+      setUnmappedItems((prev) => prev.filter((u) => u.animeId !== target.item.animeId));
+    }
+    onIgnoredChanged();
+  }, [removeTarget, onIgnoredChanged]);
+
   const handleApplyConfirmed = React.useCallback(async () => {
     setIsConfirmVisible(false);
     if (selectedCount === 0 || isApplying) return;
@@ -162,7 +200,7 @@ export const MalSyncDiffModal: React.FC<MalSyncDiffModalProps> = ({
     }
   }, [selectedCount, isApplying, proposals, onProposalsApplied, onClose]);
 
-  const unmappedList = diff?.unmapped || [];
+  const unmappedList = unmappedItems;
 
   const renderProposalRow = React.useCallback(
     ({ item }: { item: MalSyncProposal }) => (
@@ -170,6 +208,8 @@ export const MalSyncDiffModal: React.FC<MalSyncDiffModalProps> = ({
         style={[
           styles.diffRow,
           {
+            paddingHorizontal: 8,
+            gap: 8,
             backgroundColor: theme.colors.surface,
             borderColor: item.selected ? theme.colors.primary : theme.colors.border,
           },
@@ -218,18 +258,34 @@ export const MalSyncDiffModal: React.FC<MalSyncDiffModalProps> = ({
           </Text>
         </Pressable>
 
-        <Pressable
-          style={styles.diffCheckBtn}
-          onPress={() => handleIgnoreProposal(item)}
-          hitSlop={4}
-          accessibilityRole="button"
-          accessibilityLabel={`IGNORA ${item.title} NELLA SINCRONIZZAZIONE`}
-        >
-          <Ionicons name="eye-off-outline" size={18} color={theme.colors.textMuted} />
-        </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+          <Pressable
+            style={styles.diffCheckBtn}
+            onPress={() => handleRequestRemoveProposal(item)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={`RIMUOVI ${item.title} DALLA CODA MAL`}
+          >
+            <Ionicons
+              name="trash-outline"
+              size={18}
+              color={theme.colors.error || '#EF4444'}
+            />
+          </Pressable>
+
+          <Pressable
+            style={styles.diffCheckBtn}
+            onPress={() => handleIgnoreProposal(item)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={`IGNORA ${item.title} NELLA SINCRONIZZAZIONE`}
+          >
+            <Ionicons name="eye-off-outline" size={18} color={theme.colors.textMuted} />
+          </Pressable>
+        </View>
       </View>
     ),
-    [theme, toggleProposal, handleIgnoreProposal]
+    [theme, toggleProposal, handleRequestRemoveProposal, handleIgnoreProposal]
   );
 
   return (
@@ -426,33 +482,58 @@ export const MalSyncDiffModal: React.FC<MalSyncDiffModalProps> = ({
                         nestedScrollEnabled={true}
                       >
                         {unmappedList.map((u) => (
-                          <Pressable
+                          <View
                             key={u.animeId}
                             style={{
                               minHeight: 44,
-                              paddingHorizontal: 12,
-                              paddingVertical: 8,
+                              paddingLeft: 12,
+                              paddingRight: 4,
+                              paddingVertical: 4,
                               flexDirection: 'row',
                               alignItems: 'center',
                               justifyContent: 'space-between',
                               borderBottomWidth: 1,
                               borderBottomColor: theme.colors.border,
-                              gap: 8,
+                              gap: 4,
                             }}
-                            onPress={() => onOpenUnmappedAnime?.(u)}
                           >
-                            <Text
-                              style={[styles.diffTitle, { color: theme.colors.text, flex: 1 }]}
-                              numberOfLines={1}
+                            <Pressable
+                              style={{
+                                flex: 1,
+                                minHeight: 44,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                              }}
+                              onPress={() => onOpenUnmappedAnime?.(u)}
                             >
-                              {u.title} (EP. {u.watchedEpisodes})
-                            </Text>
-                            <Text
-                              style={[styles.secondaryBtnText, { color: theme.colors.primary }]}
+                              <Text
+                                style={[styles.diffTitle, { color: theme.colors.text, flex: 1 }]}
+                                numberOfLines={1}
+                              >
+                                {u.title} (EP. {u.watchedEpisodes})
+                              </Text>
+                              <Text
+                                style={[styles.secondaryBtnText, { color: theme.colors.primary }]}
+                              >
+                                APRI
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              style={styles.diffCheckBtn}
+                              onPress={() => handleRequestRemoveUnmapped(u)}
+                              hitSlop={4}
+                              accessibilityRole="button"
+                              accessibilityLabel={`RIMUOVI ${u.title} DALLA CODA MAL`}
                             >
-                              APRI
-                            </Text>
-                          </Pressable>
+                              <Ionicons
+                                name="trash-outline"
+                                size={17}
+                                color={theme.colors.error || '#EF4444'}
+                              />
+                            </Pressable>
+                          </View>
                         ))}
                       </ScrollView>
                     )}
@@ -544,6 +625,22 @@ export const MalSyncDiffModal: React.FC<MalSyncDiffModalProps> = ({
         confirmColor={theme.colors.primary}
         onConfirm={handleApplyConfirmed}
         onCancel={() => setIsConfirmVisible(false)}
+      />
+
+      <ConfirmModal
+        visible={Boolean(removeTarget)}
+        title="RIMUOVI DALLA CODA MAL"
+        message={
+          removeTarget?.type === 'proposal' && removeTarget.item.currentMalEpisodes > 0
+            ? `VUOI RIMUOVERE "${removeTarget.item.title}" DALLA CODA DI SINCRONIZZAZIONE? I PROGRESSI LOCALI OLTRE L'EP. ${removeTarget.item.currentMalEpisodes} VERRANNO AZZERATI SENZA IGNORARE LA SERIE.`
+            : `VUOI RIMUOVERE "${removeTarget?.item.title || ''}" DALLA CODA DI SINCRONIZZAZIONE? L'EPISODIO REGISTRATO IN LOCALE VERRÀ RIMOSSO SENZA IGNORARE LA SERIE (SE LA GUARDERAI DI NUOVO TORNERÀ IN CODA).`
+        }
+        icon="trash-outline"
+        iconColor={theme.colors.error || '#EF4444'}
+        confirmText="RIMUOVI"
+        confirmColor={theme.colors.error || '#EF4444'}
+        onConfirm={handleConfirmRemoveFromQueue}
+        onCancel={() => setRemoveTarget(null)}
       />
     </>
   );

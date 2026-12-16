@@ -2298,6 +2298,107 @@ export const AppStorage = {
     AppStorage.remove(key);
   },
 
+  removeMalWatchedProgressAbove: (
+    animeId: string,
+    maxKeepEpisode = 0,
+    scopeId?: string
+  ): boolean => {
+    if (!animeId) return false;
+    const keepEp =
+      typeof maxKeepEpisode === 'number' && Number.isFinite(maxKeepEpisode) && maxKeepEpisode > 0
+        ? Math.floor(maxKeepEpisode)
+        : 0;
+    let modified = false;
+    const deletionsToRecord: Array<{ type: string; key: string }> = [];
+
+    // 1. Update or remove Continue Watching if it reflects watched progress above keepEp
+    const rawContinue = AppStorage.getContinueWatching();
+    const cwItem = rawContinue.find((c) => c.animeId === animeId);
+    if (cwItem) {
+      const shouldRemoveCw =
+        keepEp <= 0 ||
+        (cwItem.isCaughtUp === true && cwItem.episodeNumber > keepEp) ||
+        cwItem.episodeNumber > keepEp + 1;
+      if (shouldRemoveCw) {
+        const filteredCw = rawContinue.filter((c) => c.animeId !== animeId);
+        AppStorage.setObject(StorageKeys.CONTINUE_WATCHING, filteredCw);
+        deletionsToRecord.push({ type: 'continue_watching', key: animeId });
+        modified = true;
+      }
+    }
+
+    // 2. Remove watch_progress keys for episodes above keepEp
+    const prefix = `${StorageKeys.WATCH_PROGRESS_PREFIX}${animeId}.`;
+    for (const key of storage.getAllKeys()) {
+      if (!key.startsWith(prefix)) continue;
+      const progItem = AppStorage.getObject<WatchProgressItem>(key);
+      const epNum =
+        typeof progItem?.episodeNumber === 'number'
+          ? progItem.episodeNumber
+          : Number(key.slice(prefix.length));
+      if (!Number.isFinite(epNum) || epNum <= keepEp) continue;
+      const isCompletedProg = Boolean(
+        progItem?.isCompleted || (typeof progItem?.percentage === 'number' && progItem.percentage >= 90)
+      );
+      if (keepEp === 0 || isCompletedProg) {
+        storage.remove(key);
+        deletionsToRecord.push({ type: 'watch_progress', key: `${animeId}:${epNum}` });
+        modified = true;
+      }
+    }
+
+    // 3. Remove watch_history items for episodes above keepEp
+    const rawHistory = AppStorage.getObject<WatchHistoryItem[]>(StorageKeys.WATCH_HISTORY);
+    if (Array.isArray(rawHistory)) {
+      const filteredHistory = rawHistory.filter((item) => {
+        if (item.animeId !== animeId) return true;
+        if (item.episodeNumber <= keepEp) return true;
+        const isCompletedHist = Boolean(
+          item.isCompleted || (typeof item.progressPercent === 'number' && item.progressPercent >= 90)
+        );
+        if (keepEp === 0 || isCompletedHist) {
+          deletionsToRecord.push({ type: 'watch_history', key: `${animeId}:${item.episodeNumber}` });
+          modified = true;
+          return false;
+        }
+        return true;
+      });
+      if (filteredHistory.length !== rawHistory.length) {
+        AppStorage.setObject(StorageKeys.WATCH_HISTORY, filteredHistory);
+      }
+    }
+
+    // 4. Lower or clear MAL watched highwater for this anime
+    const hwKey = AppStorage.getMalScopedStorageKey(StorageKeys.MAL_WATCHED_HIGHWATER, scopeId);
+    const highwater = AppStorage.getObject<Record<string, unknown>>(hwKey);
+    if (highwater && typeof highwater === 'object' && !Array.isArray(highwater)) {
+      const currentVal = typeof highwater[animeId] === 'number' ? (highwater[animeId] as number) : 0;
+      if (keepEp <= 0 && animeId in highwater) {
+        const nextHw = { ...highwater };
+        delete nextHw[animeId];
+        if (Object.keys(nextHw).length === 0) {
+          AppStorage.remove(hwKey);
+        } else {
+          AppStorage.setObject(hwKey, nextHw);
+        }
+        modified = true;
+      } else if (keepEp > 0 && currentVal > keepEp) {
+        AppStorage.setObject(hwKey, { ...highwater, [animeId]: keepEp });
+        modified = true;
+      }
+    }
+
+    if (deletionsToRecord.length > 0) {
+      AppStorage.recordSyncDeletions(deletionsToRecord);
+    }
+
+    if (modified) {
+      notifySettingsListeners(AppStorage.getSettings());
+    }
+
+    return modified;
+  },
+
   clearCache: (): void => {
     const allKeys = storage.getAllKeys();
     for (const key of allKeys) {

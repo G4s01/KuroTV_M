@@ -2564,6 +2564,214 @@ export async function runMalVerificationTests(): Promise<void> {
         AppStorage.getPendingSyncDeletions().some((d) => d.type === 'mal_auth'),
         'La deletion mal_auth resta preservata finché il server non viene aggiornato'
       );
+
+      // -------------------------------------------------------------------------
+      // 12. Rimozione dalla coda MAL (senza ignorare la serie) & Auto-Sync Ep 9 / Retry Auth
+      // -------------------------------------------------------------------------
+      resetMalTestEnvironment();
+      setStoredMalClientId(TEST_CLIENT_ID);
+      AppStorage.setObject(StorageKeys.MAL_AUTH_SESSION, {
+        accessToken: 'queue-tok',
+        refreshToken: 'queue-ref',
+        expiresAt: Date.now() + 3600_000,
+        tokenType: 'Bearer',
+        username: 'queue_user',
+      });
+      saveMalSettings({
+        autoSyncMode: 'episodes',
+        watchingThresholdEnabled: true,
+        watchingThresholdEpisodes: 3,
+      });
+
+      // 12a. Accidental Ep 1 watch -> removeProposalFromQueue clears it without ignoring the series
+      recordAnimeMalMapping(
+        makeFakeDetail({ id: 'accidental.1', title: 'Accidental Show', malId: 91001, totalEpisodes: 12 })
+      );
+      AppStorage.saveWatchProgress({
+        animeId: 'accidental.1',
+        episodeId: 'acc-ep-1',
+        episodeNumber: 1,
+        animeTitle: 'Accidental Show',
+        currentTime: 1380,
+        duration: 1440,
+        totalEpisodes: 12,
+        nextEpisode: { id: 'acc-ep-2', number: 2 },
+      });
+      let qDiff = computeLocalAppToMalDiffSnapshot({
+        watching: [],
+        plan_to_watch: [],
+        completed: [],
+        updatedAt: Date.now(),
+      });
+      const accProp = qDiff.proposals.find((p) => p.malId === 91001);
+      assert(accProp, 'Episodio accidentale deve comparire nella diff MAL');
+
+      const removedAcc = MalSyncService.removeProposalFromQueue(accProp!);
+      assert.strictEqual(removedAcc, true, 'removeProposalFromQueue deve rimuovere i progressi locali');
+      assert.strictEqual(
+        getMalIgnoredAnimeIds().includes('accidental.1'),
+        false,
+        'La serie non deve essere aggiunta alla lista Ignorati'
+      );
+      qDiff = computeLocalAppToMalDiffSnapshot({
+        watching: [],
+        plan_to_watch: [],
+        completed: [],
+        updatedAt: Date.now(),
+      });
+      assert.strictEqual(
+        qDiff.proposals.find((p) => p.malId === 91001),
+        undefined,
+        'Dopo la rimozione dalla coda la proposta non deve più riapparire'
+      );
+
+      // Re-watching Ep 1 genuinely later MUST reappear cleanly
+      AppStorage.saveWatchProgress({
+        animeId: 'accidental.1',
+        episodeId: 'acc-ep-1',
+        episodeNumber: 1,
+        animeTitle: 'Accidental Show',
+        currentTime: 1390,
+        duration: 1440,
+        totalEpisodes: 12,
+      });
+      qDiff = computeLocalAppToMalDiffSnapshot({
+        watching: [],
+        plan_to_watch: [],
+        completed: [],
+        updatedAt: Date.now(),
+      });
+      assert(qDiff.proposals.find((p) => p.malId === 91001), 'Nuova visione successiva deve rientrare in coda');
+
+      // 12b. Watching Ep 8 on MAL + accidental Ep 9 -> removeProposalFromQueue caps at 8 and clears session dedup
+      recordAnimeMalMapping(
+        makeFakeDetail({ id: 'ep9-series.1', title: 'Ep9 Series', malId: 91002, totalEpisodes: 12 })
+      );
+      AppStorage.saveWatchProgress({
+        animeId: 'ep9-series.1',
+        episodeId: 'ep9-8',
+        episodeNumber: 8,
+        currentTime: 1380,
+        duration: 1440,
+        totalEpisodes: 12,
+      });
+      AppStorage.saveWatchProgress({
+        animeId: 'ep9-series.1',
+        episodeId: 'ep9-9',
+        episodeNumber: 9,
+        currentTime: 1380,
+        duration: 1440,
+        totalEpisodes: 12,
+      });
+      const ep9Lists = {
+        watching: [
+          makeFakeMalEntry({ malId: 91002, title: 'Ep9 Series', status: 'watching', watchedEpisodes: 8, numEpisodes: 12 }),
+        ],
+        plan_to_watch: [],
+        completed: [],
+        updatedAt: Date.now(),
+      };
+      saveMalListCache(ep9Lists);
+      const ep9Prop = computeLocalAppToMalDiffSnapshot(ep9Lists).proposals.find((p) => p.malId === 91002);
+      assert(ep9Prop && ep9Prop.currentMalEpisodes === 8 && ep9Prop.targetEpisodes === 9);
+      MalSyncService.removeProposalFromQueue(ep9Prop!);
+      assert.strictEqual(
+        AppStorage.getMalWatchedHighwaterForAnime('ep9-series.1'),
+        8,
+        'Highwater deve essere riallineato a currentMalEpisodes (8)'
+      );
+      assert.strictEqual(
+        computeLocalAppToMalDiffSnapshot(ep9Lists).proposals.find((p) => p.malId === 91002),
+        undefined,
+        'Ep 9 accidentale deve scomparire dalla diff MAL'
+      );
+
+      // 12c. Auto-sync Ep 9 with threshold 3 (and auth_error must NOT poison dedupKey)
+      let ep9PatchHits = 0;
+      let forceAuthErrorOnce = true;
+      MalClient.setAxiosInstanceForTest({
+        request: async (cfg: any) => {
+          if (forceAuthErrorOnce) {
+            forceAuthErrorOnce = false;
+            const e: any = new Error('Token expired');
+            e.response = { status: 401, data: { error: 'invalid_token' } };
+            throw e;
+          }
+          ep9PatchHits++;
+          const form = new URLSearchParams(cfg.data);
+          return {
+            data: {
+              status: form.get('status') || 'watching',
+              num_episodes_watched: Number(form.get('num_watched_episodes') || 0),
+              score: 0,
+              updated_at: new Date().toISOString(),
+            },
+          };
+        },
+      } as any);
+      MalAuthService.setHttpClientForTest({
+        post: async () => {
+          const e: any = new Error('Unauthorized');
+          e.response = { status: 401, data: { error: 'invalid_grant' } };
+          throw e;
+        },
+      } as any);
+
+      const authErrEp9 = await MalSyncService.maybeAutoSyncOnEpisodeComplete({
+        animeId: 'ep9-series.1',
+        malId: 91002,
+        episodeNumber: 9,
+        title: 'Ep9 Series',
+        totalEpisodes: 12,
+      });
+      assert.strictEqual(authErrEp9.status, 'auth_error');
+
+      // Re-restore session after auth failure and retry Ep 9 -> MUST NOT be deduped
+      AppStorage.setObject(StorageKeys.MAL_AUTH_SESSION, {
+        accessToken: 'queue-tok-2',
+        refreshToken: 'queue-ref-2',
+        expiresAt: Date.now() + 3600_000,
+        tokenType: 'Bearer',
+        username: 'queue_user',
+        updatedAt: Date.now(),
+      });
+      const syncedEp9 = await MalSyncService.maybeAutoSyncOnEpisodeComplete({
+        animeId: 'ep9-series.1',
+        malId: 91002,
+        episodeNumber: 9,
+        title: 'Ep9 Series',
+        totalEpisodes: 12,
+      });
+      assert.strictEqual(syncedEp9.status, 'synced', 'Ep 9 con soglia 3 deve sincronizzarsi automaticamente');
+      assert.strictEqual(syncedEp9.targetEpisodes, 9);
+      assert.strictEqual(ep9PatchHits, 1);
+
+      // Static UI/Parser checks for new controls & completion alignment
+      const diffModalSrc = fs.readFileSync(path.join(projectRoot, 'src/components/mal/MalSyncDiffModal.tsx'), 'utf-8');
+      assert(
+        diffModalSrc.includes('removeProposalFromQueue') &&
+          diffModalSrc.includes('trash-outline') &&
+          diffModalSrc.includes('RIMUOVI DALLA CODA MAL'),
+        'MalSyncDiffModal deve esporre il pulsante rimuovi dalla coda accanto a Ignora con ConfirmModal'
+      );
+      assert(
+        malSettingsModalSrc.includes("autoSyncMode === 'off' ? { autoSyncMode: 'episodes' }"),
+        'MalSettingsModal deve attivare automaticamente modalità episodi se si abilita la soglia da OFF'
+      );
+      const updatedPlayerSrc = fs.readFileSync(path.join(projectRoot, 'app/player/[id].tsx'), 'utf-8');
+      assert(
+        updatedPlayerSrc.includes('triggerMalAutoSyncIfCompleted') &&
+          updatedPlayerSrc.includes('pct >= 90'),
+        'VideoPlayer deve allineare soglia completamento 90% (round) e gestire il retry/resolution differita di malId'
+      );
+      const detailParserSrc = fs.readFileSync(
+        path.join(projectRoot, 'src/services/scraper/parsers/detail.parser.ts'),
+        'utf-8'
+      );
+      assert(
+        detailParserSrc.includes("a[href*='myanimelist.net/anime/']"),
+        'detail.parser deve avere fallback selettore link MyAnimeList'
+      );
     } finally {
       SyncManager.cancelAutoSync();
       SyncManager.stopPeriodicSync();

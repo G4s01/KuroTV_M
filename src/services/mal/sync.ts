@@ -435,14 +435,17 @@ export function computeLocalAppToMalDiffSnapshot(
 
 class MalSyncServiceClass {
   private sessionAutoSyncedKeys = new Set<string>();
+  private lastSessionMarker = '';
   private flushInFlight: Promise<{ flushed: number; remaining: number }> | null = null;
 
   clearSessionAutoSyncCacheForTest(): void {
     this.sessionAutoSyncedKeys.clear();
+    this.lastSessionMarker = '';
   }
 
   handleSyncScopeChanged(): void {
     this.sessionAutoSyncedKeys.clear();
+    this.lastSessionMarker = '';
     this.flushInFlight = null;
   }
 
@@ -509,6 +512,72 @@ class MalSyncServiceClass {
     });
 
     this.savePendingUpdates(remaining);
+  }
+
+  private clearSessionAutoSyncEntriesAbove(malId: number, baselineEp: number): void {
+    const scopeId = getActiveMalProfileScope();
+    const prefix = `${scopeId}:${Math.floor(malId)}:`;
+    for (const key of Array.from(this.sessionAutoSyncedKeys)) {
+      if (!key.startsWith(prefix)) continue;
+      const epNum = Number(key.slice(prefix.length));
+      if (!Number.isFinite(epNum) || epNum > baselineEp) {
+        this.sessionAutoSyncedKeys.delete(key);
+      }
+    }
+  }
+
+  removeProposalFromQueue(
+    proposal: Pick<MalSyncProposal, 'malId' | 'animeIds' | 'currentMalEpisodes'>
+  ): boolean {
+    const baseline =
+      typeof proposal.currentMalEpisodes === 'number' &&
+      Number.isFinite(proposal.currentMalEpisodes) &&
+      proposal.currentMalEpisodes > 0
+        ? Math.floor(proposal.currentMalEpisodes)
+        : 0;
+
+    let changed = false;
+    const uniqueAnimeIds = Array.from(new Set((proposal.animeIds || []).filter(Boolean)));
+    for (const animeId of uniqueAnimeIds) {
+      if (AppStorage.removeMalWatchedProgressAbove(animeId, baseline)) {
+        changed = true;
+      }
+    }
+
+    const normalizedMalId =
+      typeof proposal.malId === 'number' && Number.isFinite(proposal.malId) && proposal.malId > 0
+        ? Math.floor(proposal.malId)
+        : 0;
+
+    let updatedPending = false;
+    if (normalizedMalId > 0) {
+      this.clearSessionAutoSyncEntriesAbove(normalizedMalId, baseline);
+      const currentPending = this.getPendingUpdates();
+      const remainingPending = currentPending.filter(
+        (item) =>
+          !(item.malId === normalizedMalId && (baseline === 0 || item.watchedEpisodes > baseline))
+      );
+      if (remainingPending.length !== currentPending.length) {
+        this.savePendingUpdates(remainingPending);
+        updatedPending = true;
+        changed = true;
+      }
+    }
+
+    if (changed && !updatedPending) {
+      notifyMalDataListeners();
+    }
+
+    return changed;
+  }
+
+  removeUnmappedSeriesFromQueue(animeId: string): boolean {
+    if (!animeId) return false;
+    const changed = AppStorage.removeMalWatchedProgressAbove(animeId, 0);
+    if (changed) {
+      notifyMalDataListeners();
+    }
+    return changed;
   }
 
   async computeAppToMalDiff(options?: {
@@ -626,6 +695,13 @@ class MalSyncServiceClass {
     }
 
     const scopeId = getActiveMalProfileScope();
+    const activeSession = MalAuthService.getSession(scopeId);
+    const sessionMarker = `${scopeId}:${activeSession?.userId || ''}:${activeSession?.username || ''}:${activeSession?.updatedAt || 0}`;
+    if (this.lastSessionMarker && this.lastSessionMarker !== sessionMarker) {
+      this.sessionAutoSyncedKeys.clear();
+    }
+    this.lastSessionMarker = sessionMarker;
+
     const normalizedMalId = Math.floor(malId);
     const dedupKey = `${scopeId}:${normalizedMalId}:${ep}`;
     if (this.sessionAutoSyncedKeys.has(dedupKey)) {
@@ -684,8 +760,6 @@ class MalSyncServiceClass {
       return { status: 'skipped_already_ahead' };
     }
 
-    this.sessionAutoSyncedKeys.add(dedupKey);
-
     try {
       await MalClient.updateAnimeListStatus(normalizedMalId, {
         status: targetStatus,
@@ -696,15 +770,18 @@ class MalSyncServiceClass {
           numEpisodes: knownTotal ?? 0,
         },
       });
+      this.sessionAutoSyncedKeys.add(dedupKey);
       this.removeSatisfiedPendingUpdates([{ malId: normalizedMalId, watchedEpisodes: targetEpisodes }]);
       setMalLastSyncTime(Date.now());
       return { status: 'synced', targetStatus, targetEpisodes };
     } catch (err: any) {
       if (err instanceof MalApiError && err.isAuthError) {
+        this.sessionAutoSyncedKeys.delete(dedupKey);
         return { status: 'auth_error' };
       }
 
       // Network, timeout, 429, or 5xx -> enqueue offline without clearing session
+      this.sessionAutoSyncedKeys.add(dedupKey);
       this.enqueuePendingUpdate({
         malId: normalizedMalId,
         animeId: params.animeId,

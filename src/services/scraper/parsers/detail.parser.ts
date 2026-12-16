@@ -161,7 +161,10 @@ export function parseDetailPage(
 
   const malEl = $("#mal-button");
   const malHref =
-    malEl.attr("href") || malEl.find("a").attr("href") || undefined;
+    malEl.attr("href") ||
+    malEl.find("a").attr("href") ||
+    $("a[href*='myanimelist.net/anime/']").first().attr("href") ||
+    undefined;
   const malDataId = malEl.attr("data-id") || malEl.attr("data-mal-id");
   const malId = malDataId ? parseInt(malDataId, 10) : extractMalId(malHref);
 
