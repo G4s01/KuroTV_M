@@ -115,6 +115,8 @@ export const StorageKeys = {
   DEFAULT_SERVER: 'player.defaultServer',
   PLAYER_BRIGHTNESS: 'player.brightness',
   BATTERY_PROMPT_SILENCED: 'settings.batteryPromptSilenced',
+  NOTIFICATION_SETTINGS: 'settings.notificationSettings',
+  NOTIFICATION_STATE: 'notifications.state',
   UPDATE_MANIFEST_URL: 'settings.updateManifestUrl',
   THEME_FAMILY: 'settings.themeFamily',
   PIKACHU_MODE: 'settings.pikachuMode',
@@ -928,6 +930,26 @@ export const AppStorage = {
   setBatteryPromptSilenced: (silenced: boolean): void => {
     storage.set(StorageKeys.BATTERY_PROMPT_SILENCED, Boolean(silenced));
     notifySettingsListeners(AppStorage.getSettings());
+  },
+
+  // ----------------------------------------------------
+  // Notification Settings & Runtime State (local per-device, never synced)
+  // ----------------------------------------------------
+  getNotificationSettingsRaw: (): Record<string, unknown> | null => {
+    return AppStorage.getObject<Record<string, unknown>>(StorageKeys.NOTIFICATION_SETTINGS);
+  },
+
+  setNotificationSettingsRaw: (settings: Record<string, unknown>): void => {
+    AppStorage.setObject(StorageKeys.NOTIFICATION_SETTINGS, settings);
+    notifySettingsListeners(AppStorage.getSettings());
+  },
+
+  getNotificationStateRaw: (): Record<string, unknown> | null => {
+    return AppStorage.getObject<Record<string, unknown>>(StorageKeys.NOTIFICATION_STATE);
+  },
+
+  setNotificationStateRaw: (state: Record<string, unknown>): void => {
+    AppStorage.setObject(StorageKeys.NOTIFICATION_STATE, state);
   },
 
   // ----------------------------------------------------

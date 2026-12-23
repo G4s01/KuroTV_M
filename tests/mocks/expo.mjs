@@ -157,6 +157,42 @@ export const Camera = {
   requestCameraPermissionsAsync: async () => ({ granted: true, canAskAgain: true, status: 'granted' }),
 };
 
+export const AndroidImportance = {
+  UNKNOWN: 0,
+  UNSPECIFIED: 1,
+  NONE: 2,
+  MIN: 3,
+  LOW: 4,
+  DEFAULT: 5,
+  HIGH: 6,
+  MAX: 7,
+};
+export const AndroidNotificationPriority = {
+  MIN: 'min',
+  LOW: 'low',
+  DEFAULT: 'default',
+  HIGH: 'high',
+  MAX: 'max',
+};
+export const setNotificationHandler = () => {};
+export const setNotificationChannelAsync = async () => null;
+export const getPermissionsAsync = async () => ({ granted: true, canAskAgain: true, status: 'granted' });
+export const requestPermissionsAsync = async () => ({ granted: true, canAskAgain: true, status: 'granted' });
+export const scheduleNotificationAsync = async () => 'mock-notification-id';
+export const addNotificationResponseReceivedListener = () => ({ remove: () => {} });
+export const getLastNotificationResponseAsync = async () => null;
+
+export const defineTask = () => {};
+export const isTaskDefined = () => false;
+export const isTaskRegisteredAsync = async () => false;
+
+export const BackgroundTaskStatus = { Restricted: 1, Available: 2 };
+export const BackgroundTaskResult = { Success: 1, Failed: 2 };
+export const getStatusAsync = async () => 2;
+export const registerTaskAsync = async () => {};
+export const unregisterTaskAsync = async () => {};
+export const triggerTaskWorkerForTestingAsync = async () => true;
+
 export default {
   Constants,
   Stack,
@@ -172,6 +208,24 @@ export default {
   CameraView,
   useCameraPermissions,
   Camera,
+  AndroidImportance,
+  AndroidNotificationPriority,
+  setNotificationHandler,
+  setNotificationChannelAsync,
+  getPermissionsAsync,
+  requestPermissionsAsync,
+  scheduleNotificationAsync,
+  addNotificationResponseReceivedListener,
+  getLastNotificationResponseAsync,
+  defineTask,
+  isTaskDefined,
+  isTaskRegisteredAsync,
+  BackgroundTaskStatus,
+  BackgroundTaskResult,
+  getStatusAsync,
+  registerTaskAsync,
+  unregisterTaskAsync,
+  triggerTaskWorkerForTestingAsync,
   useVideoPlayer,
   useEventListener,
   lockAsync,

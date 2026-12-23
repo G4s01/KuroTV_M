@@ -6,6 +6,7 @@ export * from './aniskip';
 export * from './battery';
 export * from './downloads';
 export * from './mal';
+export * from './notifications';
 export {
   SyncManager,
   DEFAULT_SYNC_SERVER_URL,

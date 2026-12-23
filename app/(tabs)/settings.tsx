@@ -24,6 +24,12 @@ import { SyncManager, type SyncStatus } from '@/services/sync';
 import { MalAuthService, addMalDataListener, type MalAuthStatus } from '@/services/mal';
 import { DownloadService, type DownloadSettings, type StorageUsageInfo } from '@/services/downloads';
 import { UpdaterService, UpdateStore, usePendingUpdate } from '@/services/updater';
+import {
+  NotificationStore,
+  formatIntervalShort,
+  useNotificationPermission,
+  useNotificationSettings,
+} from '@/services/notifications';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import {
   SettingsCategoryRow,
@@ -41,6 +47,8 @@ export default function SettingsScreen() {
   const { isTablet } = useResponsiveLayout();
   const primaryContrast = getContrastTextColor(theme.colors.primary);
   const { update } = usePendingUpdate();
+  const notificationSettings = useNotificationSettings();
+  const notificationPermission = useNotificationPermission();
 
   // Android hardware back press: return to home tab if at the root of settings
   useFocusEffect(
@@ -142,6 +150,7 @@ export default function SettingsScreen() {
       setDownloadSettings(DownloadService.getSettings());
       setWatchRetention(AppStorage.getHistoryRetentionDays());
       setSearchRetention(AppStorage.getSearchHistoryRetentionDays());
+      NotificationStore.refreshPermission().catch(() => {});
 
       const custom = AppStorage.getCustomDomain();
       if (custom) {
@@ -235,6 +244,21 @@ export default function SettingsScreen() {
     return `${days}GG`;
   };
   const historySubtitle = `VISIONE: ${formatRetention(watchRetention)} • RICERCHE: ${formatRetention(searchRetention)}`;
+
+  const notificationsSubtitle = !notificationSettings.enabled
+    ? 'DISATTIVATE'
+    : !notificationPermission.granted && notificationPermission.status === 'denied'
+      ? 'PERMESSO NEGATO'
+      : [
+          notificationSettings.episodesEnabled
+            ? `EP: ${formatIntervalShort(notificationSettings.episodeCheckIntervalMinutes)}`
+            : null,
+          notificationSettings.updatesEnabled
+            ? `AGG: ${formatIntervalShort(notificationSettings.updateCheckIntervalMinutes)}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(' • ') || 'NESSUN AVVISO ATTIVO';
 
   const currentVersion = UpdaterService.getCurrentVersion();
   const currentVersionCode = UpdaterService.getCurrentVersionCode();
@@ -453,6 +477,14 @@ export default function SettingsScreen() {
           title="PLAYER"
           subtitle={playbackSubtitle}
           onPress={() => router.push('/settings/playback' as any)}
+        />
+
+        {/* 2b. Notifiche */}
+        <SettingsCategoryRow
+          icon="notifications-outline"
+          title="NOTIFICHE"
+          subtitle={notificationsSubtitle}
+          onPress={() => router.push('/settings/notifications' as any)}
         />
 
         {/* 3. Sincronia */}

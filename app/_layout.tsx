@@ -1,6 +1,6 @@
 import React from 'react';
 import { Platform, AppState, Dimensions, View, Text, ActivityIndicator, StyleSheet } from 'react-native';
-import { Stack, usePathname } from 'expo-router';
+import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -18,6 +18,11 @@ import {
   isMalAuthCallbackDeepLink,
 } from '@/services/sync';
 import { MalAuthService, MalSyncService } from '@/services/mal';
+import {
+  NotificationsService,
+  NotificationStore,
+  syncBackgroundTaskRegistrationAsync,
+} from '@/services/notifications';
 import * as Linking from 'expo-linking';
 import { UpdateModal, ConfirmModal, BatteryOptimizationModal } from '@/components';
 import { SyncConnectModal } from '@/components/settings';
@@ -35,6 +40,7 @@ function RootNavigation() {
   const { theme } = useTheme();
   const isLight = theme.name === 'light';
   const pathname = usePathname();
+  const router = useRouter();
   const isPlayerRouteRef = React.useRef(false);
   isPlayerRouteRef.current = Boolean(pathname?.startsWith('/player'));
 
@@ -89,6 +95,9 @@ function RootNavigation() {
         if (MalAuthService.isConnected() && MalSyncService.getPendingUpdatesCount() > 0) {
           MalSyncService.flushPendingUpdates().catch(() => {});
         }
+        NotificationStore.refreshPermission()
+          .then(() => syncBackgroundTaskRegistrationAsync())
+          .catch(() => {});
       } else if (state === 'background' || state === 'inactive') {
         if (SyncManager.isConnected()) {
           SyncManager.stopPeriodicSync();
@@ -338,6 +347,42 @@ function RootNavigation() {
       subLinking.remove();
     };
   }, []);
+
+  // Notification channels, foreground handler, background task registration, and tap navigation
+  React.useEffect(() => {
+    let isMounted = true;
+    NotificationsService.configureForegroundHandler();
+    NotificationsService.ensureChannelsAsync().catch(() => {});
+    NotificationStore.refreshPermission()
+      .then(() => syncBackgroundTaskRegistrationAsync())
+      .catch(() => {});
+
+    const navigateFromNotification = (route: {
+      pathname: '/anime/[id]' | '/settings/about';
+      params: Record<string, string>;
+    }) => {
+      if (!isMounted) return;
+      router.push(route as any);
+    };
+
+    NotificationsService.getInitialNotificationRoute()
+      .then((route) => {
+        if (route && isMounted) {
+          setTimeout(() => {
+            navigateFromNotification(route);
+          }, 300);
+        }
+      })
+      .catch(() => {});
+
+    const unsubscribeResponses =
+      NotificationsService.subscribeToNotificationResponses(navigateFromNotification);
+
+    return () => {
+      isMounted = false;
+      unsubscribeResponses();
+    };
+  }, [router]);
 
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.colors.background }}>
