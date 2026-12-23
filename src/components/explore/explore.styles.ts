@@ -128,13 +128,14 @@ export const exploreStyles = StyleSheet.create({
   },
   heroInfo: {
     flex: 1,
+    minWidth: 0,
     marginLeft: 12,
     marginRight: 8,
     justifyContent: 'center',
   },
   heroBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
     marginBottom: 4,
   },
   heroBadge: {
@@ -143,7 +144,6 @@ export const exploreStyles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
-    marginRight: 8,
   },
   heroBadgeText: {
     fontSize: 9,
@@ -155,6 +155,9 @@ export const exploreStyles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     fontFamily: 'monospace',
+    marginTop: 4,
+    lineHeight: 13,
+    flexShrink: 1,
   },
   heroTitle: {
     fontSize: 13,

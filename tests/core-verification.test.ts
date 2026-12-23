@@ -2054,6 +2054,7 @@ assert(typeof ScheduleScreenSkeleton === 'function', 'ScheduleScreenSkeleton dev
 
 // 5. Verifica Sorgente app/(tabs)/explore.tsx (Palinsesto / Programmazione)
 const exploreSource = fs.readFileSync(path.resolve(process.cwd(), 'app/(tabs)/explore.tsx'), 'utf-8');
+const exploreStylesSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/explore/explore.styles.ts'), 'utf-8');
 assert(exploreSource.includes('PALINSESTO'), 'explore.tsx deve mostrare il titolo PALINSESTO');
 assert(exploreSource.includes('scheduleQueryOptions'), 'explore.tsx deve invocare scheduleQueryOptions');
 assert(exploreSource.includes('ScheduleScreenSkeleton'), 'explore.tsx deve integrare ScheduleScreenSkeleton');
@@ -2063,6 +2064,99 @@ assert(!exploreSource.includes('SENZA DATA'), 'explore.tsx non deve avere la sez
 assert(exploreSource.includes('dayTabLabel'), 'explore.tsx deve usare dayTabLabel per il nome del giorno (es. SAB 14)');
 assert(!exploreSource.includes('dayTabBadge'), 'explore.tsx non deve mostrare il badge con il numero di uscite del giorno');
 assert(exploreSource.includes('heroBanner'), 'explore.tsx deve supportare il banner Hero Prossima Uscita');
+assert(exploreSource.includes('findTodayScheduleDay'), 'explore.tsx deve risolvere dinamicamente il giorno corrente con findTodayScheduleDay');
+assert(exploreSource.includes('findNextReleaseTarget'), 'explore.tsx deve calcolare la prossima uscita dalla lista con findNextReleaseTarget');
+assert(exploreSource.includes('scrollToIndex'), 'explore.tsx deve scorrere alla posizione esatta della prossima uscita nella lista');
+assert(exploreStylesSource.includes("flexDirection: 'column'") && exploreStylesSource.includes('heroBadgeRow'), 'explore.styles.ts deve disporre la data/ora di PROSSIMA USCITA a caporiga');
+assert(exploreStylesSource.includes('minWidth: 0') && exploreStylesSource.includes('flexShrink: 1'), 'explore.styles.ts deve evitare overflow orizzontale nel banner PROSSIMA USCITA');
+
+// 5b. Verifica Helper Schedule Utils (giorno corrente & prossima uscita)
+const {
+  getDayIdFromDate,
+  findTodayScheduleDay,
+  findNextReleaseTarget,
+} = await import('../src/components/explore/schedule-utils');
+const wedNight = new Date(2026, 11, 23, 20, 30, 18); // Mercoledì 23 dic 2026 20:30:18
+assert.strictEqual(getDayIdFromDate(wedNight), 'wed', 'Mercoledì deve mappare su wed');
+const weekDays = [
+  {
+    dayId: 'mon',
+    dayName: 'Lunedì',
+    dayLabel: '21 dic',
+    count: 1,
+    isToday: true, // flag cached stale
+    items: [
+      { id: 'mon-1', title: 'Monday Show', poster: '', time: '00:30', status: 'USCITO', isDone: true, link: '' },
+    ],
+  },
+  {
+    dayId: 'wed',
+    dayName: 'Mercoledì',
+    dayLabel: '23 dic',
+    count: 3,
+    isToday: false,
+    items: [
+      { id: 'wed-1', title: 'Past Show', poster: '', time: '18:00', status: 'ALLE 18:00', isDone: false, link: '' },
+      { id: 'wed-2', title: 'Paused Later', poster: '', time: '21:00', status: 'IN PAUSA', isPause: true, link: '' },
+      { id: 'wed-3', title: 'Next Today', poster: '', time: '22:15', status: 'ALLE 22:15', isDone: false, link: '' },
+    ],
+  },
+  {
+    dayId: 'thu',
+    dayName: 'Giovedì',
+    dayLabel: '24 dic',
+    count: 2,
+    isToday: false,
+    items: [
+      { id: 'thu-1', title: 'Paused Thu', poster: '', time: '00:10', status: 'IN PAUSA', isPause: true, link: '' },
+      { id: 'thu-2', title: 'First Tomorrow', poster: '', time: '00:30', status: 'ALLE 00:30', isDone: false, link: '' },
+    ],
+  },
+];
+const todayResolved = findTodayScheduleDay(weekDays, wedNight);
+assert.strictEqual(todayResolved?.day.dayId, 'wed', 'findTodayScheduleDay deve preferire la data reale del dispositivo rispetto a isToday stantio');
+const nextToday = findNextReleaseTarget(weekDays, wedNight);
+assert.strictEqual(nextToday?.isToday, true, 'Deve scegliere la prossima uscita di oggi se presente');
+assert.strictEqual(nextToday?.item.id, 'wed-3', 'Deve saltare i titoli passati e in pausa');
+assert.strictEqual(nextToday?.itemIndex, 2, 'Deve restituire l indice corretto nella lista del giorno');
+assert.strictEqual(nextToday?.timeLabel, 'OGGI · 22:15', 'Label oggi corretta');
+
+const wedLateNight = new Date(2026, 11, 23, 23, 0, 0);
+const nextTomorrow = findNextReleaseTarget(weekDays, wedLateNight);
+assert.strictEqual(nextTomorrow?.isToday, false, 'A fine giornata deve passare al giorno successivo');
+assert.strictEqual(nextTomorrow?.isTomorrow, true, 'Il giorno successivo deve avere isTomorrow=true');
+assert.strictEqual(nextTomorrow?.day.dayId, 'thu', 'Deve puntare a giovedì');
+assert.strictEqual(nextTomorrow?.item.id, 'thu-2', 'Deve puntare al primo titolo non in pausa del giorno successivo');
+assert.strictEqual(nextTomorrow?.itemIndex, 1, 'Deve restituire l indice corretto del giorno successivo');
+assert.strictEqual(nextTomorrow?.timeLabel, 'DOMANI, Giovedì 24 dic - 00:30', 'Label domani formattata correttamente');
+
+const sunLateNight = new Date(2026, 11, 27, 23, 30, 0);
+const sundayWrapDays = [
+  {
+    dayId: 'mon',
+    dayName: 'Lunedì',
+    dayLabel: '21 dic',
+    count: 1,
+    isToday: false,
+    items: [
+      { id: 'mon-wrap', title: 'Monday First', poster: '', time: '00:30', status: 'ALLE 00:30', isDone: false, link: '' },
+    ],
+  },
+  {
+    dayId: 'sun',
+    dayName: 'Domenica',
+    dayLabel: '27 dic',
+    count: 1,
+    isToday: true,
+    items: [
+      { id: 'sun-done', title: 'Sunday Done', poster: '', time: '18:00', status: 'USCITO', isDone: true, link: '' },
+    ],
+  },
+];
+const wrappedNext = findNextReleaseTarget(sundayWrapDays, sunLateNight);
+assert.strictEqual(wrappedNext?.day.dayId, 'mon', 'Domenica sera deve puntare al primo titolo di lunedì');
+assert.strictEqual(wrappedNext?.isTomorrow, true, 'Lunedì dopo domenica deve avere isTomorrow=true');
+assert.strictEqual(wrappedNext?.timeLabel, 'DOMANI, Lunedì - 00:30', 'Quando si riparte da inizio settimana non deve mostrare la vecchia data');
 
 // 6. Verifica Bottom Tabs Layout
 const scheduleTabLayoutSource = fs.readFileSync(path.resolve(process.cwd(), 'app/(tabs)/_layout.tsx'), 'utf-8');

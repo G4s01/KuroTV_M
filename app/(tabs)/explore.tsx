@@ -10,7 +10,7 @@ import {
 import { useRouter, useNavigation, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
-import { FlashList } from '@shopify/flash-list';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
@@ -19,6 +19,18 @@ import { useTheme, getContrastTextColor } from '@/theme';
 import { ScheduleScreenSkeleton } from '@/components/skeleton';
 import { useResponsiveLayout } from '@/hooks';
 import { exploreStyles as styles } from '@/components/explore/explore.styles';
+import {
+  buildScheduleItemKey,
+  findNextReleaseTarget,
+  findTodayScheduleDay,
+} from '@/components/explore/schedule-utils';
+import type { ScheduleItem } from '@/types';
+
+interface PendingScrollTarget {
+  dayId: string;
+  itemIndex: number;
+  itemKey: string;
+}
 
 export default function ExploreScreen() {
   const router = useRouter();
@@ -36,25 +48,76 @@ export default function ExploreScreen() {
     isRefetching,
   } = useQuery(scheduleQueryOptions());
 
+  // Current clock used to resolve today & next release accurately even with cached data
+  const [now, setNow] = React.useState<Date>(() => new Date());
+
   // Active selected day: 'mon' | 'tue' | ...
   const [selectedDayId, setSelectedDayId] = React.useState<string>('');
+  const [pendingScrollTarget, setPendingScrollTarget] = React.useState<PendingScrollTarget | null>(null);
+  const [highlightedItemKey, setHighlightedItemKey] = React.useState<string | null>(null);
 
-  // Automatically select today when schedule data loads
+  const flashListRef = React.useRef<FlashListRef<ScheduleItem>>(null);
+  const dayScrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const dayTabLayoutsRef = React.useRef<Record<string, { x: number; width: number }>>({});
+  const dayScrollWidthRef = React.useRef<number>(0);
+  const highlightTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isReturningFromDetailRef = React.useRef<boolean>(false);
+  const daysRef = React.useRef(scheduleData?.days);
+  daysRef.current = scheduleData?.days;
+
+  const todayMatch = React.useMemo(
+    () => findTodayScheduleDay(scheduleData?.days, now),
+    [scheduleData?.days, now]
+  );
+  const todayDay = todayMatch?.day;
+
+  const nextRelease = React.useMemo(
+    () => findNextReleaseTarget(scheduleData?.days, now),
+    [scheduleData?.days, now]
+  );
+
+  const scrollToDayTab = React.useCallback((dayId: string, animated = true) => {
+    const layout = dayTabLayoutsRef.current[dayId];
+    if (!layout || !dayScrollRef.current) return;
+    const containerWidth = dayScrollWidthRef.current;
+    const targetX =
+      containerWidth > 0
+        ? Math.max(0, layout.x - (containerWidth - layout.width) / 2)
+        : Math.max(0, layout.x - 14);
+    dayScrollRef.current.scrollTo({ x: targetX, animated });
+  }, []);
+
+  // Automatically select today when schedule data loads or becomes invalid
   React.useEffect(() => {
-    if (scheduleData?.days && scheduleData.days.length > 0) {
+    if (scheduleData?.days && scheduleData.days.length > 0 && todayDay) {
       setSelectedDayId((prev) => {
         if (prev && scheduleData.days.some((d) => d.dayId === prev)) return prev;
-        const todayDay = scheduleData.days.find((d) => d.isToday);
-        return todayDay ? todayDay.dayId : scheduleData.days[0].dayId;
+        return todayDay.dayId;
       });
     }
-  }, [scheduleData]);
+  }, [scheduleData?.days, todayDay]);
 
-  // Proactive image prefetching of hero and initial releases
+  // Keep selected day tab scrolled into view
+  React.useEffect(() => {
+    if (selectedDayId) {
+      scrollToDayTab(selectedDayId, true);
+    }
+  }, [selectedDayId, scrollToDayTab]);
+
+  // Clear highlight timer on unmount
+  React.useEffect(() => {
+    return () => {
+      if (highlightTimeoutRef.current) {
+        clearTimeout(highlightTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  // Proactive image prefetching of next release and initial releases
   React.useEffect(() => {
     if (scheduleData?.days) {
       const urls: string[] = [];
-      if (scheduleData.hero?.poster) urls.push(scheduleData.hero.poster);
+      if (nextRelease?.item.poster) urls.push(nextRelease.item.poster);
       for (const d of scheduleData.days) {
         for (const it of d.items.slice(0, 4)) {
           if (it.poster) urls.push(it.poster);
@@ -64,11 +127,12 @@ export default function ExploreScreen() {
         Image.prefetch(urls.slice(0, 16)).catch(() => {});
       }
     }
-  }, [scheduleData]);
+  }, [scheduleData?.days, nextRelease?.item.poster]);
 
   const navigateToAnime = (animeId: string, title?: string) => {
     if (!animeId) return;
     Haptics.selectionAsync().catch(() => {});
+    isReturningFromDetailRef.current = true;
     router.push({
       pathname: '/anime/[id]',
       params: { id: animeId, title: title || '' },
@@ -77,27 +141,105 @@ export default function ExploreScreen() {
 
   const handleSelectDay = (dayId: string) => {
     Haptics.selectionAsync().catch(() => {});
+    setPendingScrollTarget(null);
+    setHighlightedItemKey(null);
     setSelectedDayId(dayId);
   };
 
+  const handleJumpToNextRelease = React.useCallback(() => {
+    if (!nextRelease) return;
+    Haptics.selectionAsync().catch(() => {});
+    const itemKey = buildScheduleItemKey(nextRelease.item, nextRelease.itemIndex);
+    setSelectedDayId(nextRelease.day.dayId);
+    setPendingScrollTarget({
+      dayId: nextRelease.day.dayId,
+      itemIndex: nextRelease.itemIndex,
+      itemKey,
+    });
+  }, [nextRelease]);
+
   const onRefresh = React.useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setNow(new Date());
     refetch();
   }, [refetch]);
 
   const activeDay =
     scheduleData?.days?.find((d) => d.dayId === selectedDayId) ||
+    todayDay ||
     scheduleData?.days?.[0];
-  const showHero =
-    Boolean(scheduleData?.hero) &&
-    Boolean(activeDay?.isToday || !activeDay);
 
-  const heroItem = scheduleData?.hero;
+  const isViewingToday = Boolean(
+    activeDay && todayDay ? activeDay.dayId === todayDay.dayId : activeDay?.isToday
+  );
+  const showHero = Boolean(nextRelease) && isViewingToday;
+
+  // Execute pending scroll jump once the target day is active in the FlashList
+  React.useEffect(() => {
+    if (!pendingScrollTarget) return;
+    if (!activeDay || activeDay.dayId !== pendingScrollTarget.dayId) return;
+    if (activeDay.items.length <= pendingScrollTarget.itemIndex) {
+      setPendingScrollTarget(null);
+      return;
+    }
+
+    const { itemIndex, itemKey } = pendingScrollTarget;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const rafId = requestAnimationFrame(() => {
+      timerId = setTimeout(() => {
+        if (cancelled) return;
+        flashListRef.current
+          ?.scrollToIndex({
+            index: itemIndex,
+            animated: true,
+            viewPosition: 0.25,
+          })
+          .catch(() => {});
+
+        setHighlightedItemKey(itemKey);
+        if (highlightTimeoutRef.current) {
+          clearTimeout(highlightTimeoutRef.current);
+        }
+        highlightTimeoutRef.current = setTimeout(() => {
+          setHighlightedItemKey((prev) => (prev === itemKey ? null : prev));
+        }, 2200);
+
+        setPendingScrollTarget(null);
+      }, 80);
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [pendingScrollTarget, activeDay]);
 
   useFocusEffect(
     React.useCallback(() => {
+      const freshNow = new Date();
+      setNow(freshNow);
+
+      if (isReturningFromDetailRef.current) {
+        isReturningFromDetailRef.current = false;
+      } else {
+        const freshToday = findTodayScheduleDay(daysRef.current, freshNow)?.day;
+        if (freshToday) {
+          setSelectedDayId(freshToday.dayId);
+        }
+        setPendingScrollTarget(null);
+        setHighlightedItemKey(null);
+      }
+
+      const clockInterval = setInterval(() => {
+        setNow(new Date());
+      }, 60 * 1000);
+
       const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
         Haptics.selectionAsync().catch(() => {});
+        isReturningFromDetailRef.current = false;
         if (router.canGoBack()) {
           router.back();
         } else {
@@ -106,7 +248,10 @@ export default function ExploreScreen() {
         }
         return true;
       });
-      return () => backSub.remove();
+      return () => {
+        clearInterval(clockInterval);
+        backSub.remove();
+      };
     }, [router, navigation])
   );
 
@@ -124,6 +269,7 @@ export default function ExploreScreen() {
           <Pressable
             onPress={() => {
               Haptics.selectionAsync().catch(() => {});
+              isReturningFromDetailRef.current = false;
               if (router.canGoBack()) {
                 router.back();
               } else {
@@ -200,12 +346,20 @@ export default function ExploreScreen() {
             ]}
           >
             <ScrollView
+              ref={dayScrollRef}
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.daySelectorScroll}
+              onLayout={(e) => {
+                dayScrollWidthRef.current = e.nativeEvent.layout.width;
+                if (selectedDayId) {
+                  scrollToDayTab(selectedDayId, false);
+                }
+              }}
             >
               {scheduleData?.days?.map((d) => {
-                const isActive = selectedDayId === d.dayId;
+                const isActive = activeDay ? activeDay.dayId === d.dayId : selectedDayId === d.dayId;
+                const isTodayTab = todayDay ? d.dayId === todayDay.dayId : Boolean(d.isToday);
                 const tabContrast = isActive ? primaryContrast : theme.colors.text;
                 const dayAbbr = d.dayName.slice(0, 3).toUpperCase();
                 const dayNum = d.dayLabel.split(' ')[0] || '';
@@ -214,6 +368,13 @@ export default function ExploreScreen() {
                 return (
                   <Pressable
                     key={d.dayId}
+                    onLayout={(e) => {
+                      const { x, width } = e.nativeEvent.layout;
+                      dayTabLayoutsRef.current[d.dayId] = { x, width };
+                      if (d.dayId === selectedDayId) {
+                        scrollToDayTab(d.dayId, false);
+                      }
+                    }}
                     style={[
                       styles.dayTabBtn,
                       {
@@ -223,13 +384,13 @@ export default function ExploreScreen() {
                     ]}
                     onPress={() => handleSelectDay(d.dayId)}
                     accessibilityRole="tab"
-                    accessibilityLabel={`${dayTitle}${d.isToday ? ' (Oggi)' : ''}`}
+                    accessibilityLabel={`${dayTitle}${isTodayTab ? ' (Oggi)' : ''}`}
                     accessibilityState={{ selected: isActive }}
                   >
                     <Text style={[styles.dayTabLabel, { color: tabContrast }]}>
                       {dayTitle}
                     </Text>
-                    {d.isToday && (
+                    {isTodayTab && (
                       <View
                         style={[
                           styles.todayDot,
@@ -245,11 +406,15 @@ export default function ExploreScreen() {
 
           {/* List of Scheduled Items for Active Day */}
           <FlashList
+            ref={flashListRef}
             data={activeDay?.items || []}
-            keyExtractor={(item, index) => `${item.id}-${item.time}-${index}`}
-              renderItem={({ item }) => {
+            extraData={highlightedItemKey}
+            keyExtractor={(item, index) => buildScheduleItemKey(item, index)}
+              renderItem={({ item, index }) => {
                 const isDone = Boolean(item.isDone);
                 const isPause = Boolean(item.isPause);
+                const itemKey = buildScheduleItemKey(item, index);
+                const isHighlighted = highlightedItemKey === itemKey;
 
                 return (
                   <View style={styles.scheduleRowWrapper}>
@@ -260,7 +425,9 @@ export default function ExploreScreen() {
                           styles.timeBadge,
                           {
                             backgroundColor: theme.colors.card,
-                            borderColor: isDone
+                            borderColor: isHighlighted
+                              ? theme.colors.primary
+                              : isDone
                               ? theme.colors.success
                               : isPause
                               ? '#F59E0B'
@@ -272,7 +439,9 @@ export default function ExploreScreen() {
                           style={[
                             styles.timeText,
                             {
-                              color: isDone
+                              color: isHighlighted
+                                ? theme.colors.primary
+                                : isDone
                                 ? theme.colors.success
                                 : isPause
                                 ? '#F59E0B'
@@ -292,8 +461,12 @@ export default function ExploreScreen() {
                         styles.itemCard,
                         styles.scheduleItemCard,
                         {
-                          backgroundColor: theme.colors.surface,
-                          borderColor: theme.colors.border,
+                          backgroundColor: isHighlighted
+                            ? `${theme.colors.primary}14`
+                            : theme.colors.surface,
+                          borderColor: isHighlighted
+                            ? theme.colors.primary
+                            : theme.colors.border,
                         },
                       ]}
                       onPress={() => navigateToAnime(item.id, item.title)}
@@ -396,7 +569,7 @@ export default function ExploreScreen() {
                 isTablet && { maxWidth: 900, width: '100%', alignSelf: 'center' },
               ]}
               ListHeaderComponent={
-                showHero && heroItem ? (
+                showHero && nextRelease ? (
                   <Pressable
                     style={[
                       styles.heroBanner,
@@ -405,12 +578,12 @@ export default function ExploreScreen() {
                         borderColor: theme.colors.primary,
                       },
                     ]}
-                    onPress={() => navigateToAnime(heroItem.id, heroItem.title)}
+                    onPress={handleJumpToNextRelease}
                     accessibilityRole="button"
-                    accessibilityLabel={`Prossima uscita: ${heroItem.title}`}
+                    accessibilityLabel={`Prossima uscita: ${nextRelease.item.title}${nextRelease.timeLabel ? `, ${nextRelease.timeLabel}` : ''}. Tocca per andare alla posizione in lista`}
                   >
                     <Image
-                      source={{ uri: heroItem.poster }}
+                      source={{ uri: nextRelease.item.poster }}
                       style={styles.heroPoster}
                       contentFit="cover"
                       transition={200}
@@ -435,22 +608,26 @@ export default function ExploreScreen() {
                             PROSSIMA USCITA
                           </Text>
                         </View>
-                        {heroItem.timeLabel ? (
+                        {nextRelease.timeLabel ? (
                           <Text style={[styles.heroTimeLabel, { color: theme.colors.textMuted }]}>
-                            {heroItem.timeLabel.toUpperCase()}
+                            {nextRelease.timeLabel.toUpperCase()}
                           </Text>
                         ) : null}
                       </View>
                       <Text style={[styles.heroTitle, { color: theme.colors.text }]} numberOfLines={2}>
-                        {heroItem.title}
+                        {nextRelease.item.title}
                       </Text>
-                      {heroItem.episode ? (
+                      {nextRelease.item.episode ? (
                         <Text style={[styles.heroEpisode, { color: theme.colors.primary }]}>
-                          {heroItem.episode.toUpperCase()}
+                          {nextRelease.item.episode.toUpperCase()}
                         </Text>
                       ) : null}
                     </View>
-                    <Ionicons name="play-circle" size={26} color={theme.colors.primary} />
+                    <Ionicons
+                      name={nextRelease.isToday ? 'arrow-down-circle' : 'arrow-forward-circle'}
+                      size={26}
+                      color={theme.colors.primary}
+                    />
                   </Pressable>
                 ) : null
               }

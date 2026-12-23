@@ -188,6 +188,6 @@ e questo progetto aderisce al [Semantic Versioning](https://semver.org/lang/it/)
 
 Minor Player Fixes
 
-## [1.0.0] - 2026-12-16
+## [1.0.0] - 2026-12-23
 
-MAL Fix
+Palinstesto+
