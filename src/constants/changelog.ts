@@ -14,11 +14,11 @@ export interface ChangelogEntry {
 
 export const CURRENT_CHANGELOG: ChangelogEntry = {
   version: "1.0.0",
-  versionCode: 94,
+  versionCode: 95,
   releaseDate: "2026-12-26",
   title: "RELEASE UFFICIALE KUROTV MOBILE",
   highlights: [
-  "RELEASE UFFICIALE V1.0.0 (BUILD 94)"
+  "RELEASE UFFICIALE V1.0.0 (BUILD 95)"
 ],
   releaseNotes: "## [1.0.0] - 2026-12-26\n\nThemes+",
 };

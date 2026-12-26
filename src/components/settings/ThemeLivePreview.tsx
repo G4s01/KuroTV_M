@@ -14,6 +14,7 @@ import { appearanceStyles as styles } from './appearance.styles';
 
 export interface ThemeLivePreviewProps {
   theme: Theme;
+  compact?: boolean;
 }
 
 function getLevelColor(level: ContrastLevel, theme: Theme): string {
@@ -28,7 +29,8 @@ function getLevelIconName(level: ContrastLevel): keyof typeof Ionicons.glyphMap 
   return 'close-circle';
 }
 
-export const ThemeLivePreview: React.FC<ThemeLivePreviewProps> = React.memo(({ theme }) => {
+export const ThemeLivePreview: React.FC<ThemeLivePreviewProps> = React.memo(
+  ({ theme, compact = false }) => {
   const { colors } = theme;
   const primaryContrast = getContrastTextColor(colors.primary);
 
@@ -46,11 +48,18 @@ export const ThemeLivePreview: React.FC<ThemeLivePreviewProps> = React.memo(({ t
     <View
       style={[
         settingsStyles.card,
+        compact && styles.previewCardCompact,
         { backgroundColor: colors.surface, borderColor: colors.border },
       ]}
       accessibilityLabel="ANTEPRIMA LIVE E CONTRASTO WCAG"
     >
-      <Text style={[settingsStyles.cardTitle, { color: colors.text }]}>
+      <Text
+        style={[
+          settingsStyles.cardTitle,
+          compact && styles.previewTitleCompact,
+          { color: colors.text },
+        ]}
+      >
         ANTEPRIMA LIVE &amp; CONTRASTO WCAG
       </Text>
 
@@ -60,28 +69,36 @@ export const ThemeLivePreview: React.FC<ThemeLivePreviewProps> = React.memo(({ t
           { backgroundColor: colors.background, borderColor: colors.border },
         ]}
       >
-        <View style={[styles.previewMain, { backgroundColor: colors.background }]}>
+        <View
+          style={[
+            styles.previewMain,
+            compact && styles.previewMainCompact,
+            { backgroundColor: colors.background },
+          ]}
+        >
           {/* Mini Search Bar */}
           <View
             style={[
               styles.previewSearchBar,
+              compact && styles.previewSearchBarCompact,
               { backgroundColor: colors.card, borderColor: colors.border },
             ]}
           >
             <Text style={[styles.previewSearchText, { color: colors.textMuted }]} numberOfLines={1}>
               CERCA ANIME...
             </Text>
-            <Ionicons name="search" size={12} color={colors.textMuted} />
+            <Ionicons name="search" size={compact ? 11 : 12} color={colors.textMuted} />
           </View>
 
           {/* Mini Content Card */}
-          <View style={styles.previewContentRow}>
+          <View style={[styles.previewContentRow, compact && styles.previewContentRowCompact]}>
             <LinearGradient
               colors={[colors.surfaceSubtle, colors.card]}
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 1 }}
               style={[
                 styles.previewPoster,
+                compact && styles.previewPosterCompact,
                 { borderColor: colors.borderActive },
               ]}
             >
@@ -93,7 +110,7 @@ export const ThemeLivePreview: React.FC<ThemeLivePreviewProps> = React.memo(({ t
               <Text style={[styles.previewPosterTitle, { color: colors.text }]}>EP 12</Text>
             </LinearGradient>
 
-            <View style={styles.previewDetails}>
+            <View style={[styles.previewDetails, compact && styles.previewDetailsCompact]}>
               <View>
                 <Text style={[styles.previewHeading, { color: colors.text }]} numberOfLines={1}>
                   SCHEDA ANIME
@@ -104,12 +121,19 @@ export const ThemeLivePreview: React.FC<ThemeLivePreviewProps> = React.memo(({ t
               </View>
 
               <View style={styles.previewBtnRow}>
-                <View style={[styles.previewCta, { backgroundColor: colors.primary }]}>
+                <View
+                  style={[
+                    styles.previewCta,
+                    compact && styles.previewCtaCompact,
+                    { backgroundColor: colors.primary },
+                  ]}
+                >
                   <Text style={[styles.previewCtaText, { color: primaryContrast }]}>RIPRODUCI</Text>
                 </View>
                 <View
                   style={[
                     styles.previewGhostBtn,
+                    compact && styles.previewGhostBtnCompact,
                     { backgroundColor: colors.surface, borderColor: colors.border },
                   ]}
                 >
@@ -154,26 +178,28 @@ export const ThemeLivePreview: React.FC<ThemeLivePreviewProps> = React.memo(({ t
         <View
           style={[
             styles.previewBottomNav,
+            compact && styles.previewBottomNavCompact,
             { backgroundColor: colors.background, borderTopColor: colors.border },
           ]}
         >
           <View
             style={[
               styles.previewNavPill,
+              compact && styles.previewNavPillCompact,
               { backgroundColor: colors.focusCard, borderColor: colors.borderActive },
             ]}
           >
-            <Ionicons name="home" size={12} color={colors.primary} />
+            <Ionicons name="home" size={compact ? 11 : 12} color={colors.primary} />
           </View>
-          <Ionicons name="heart-outline" size={12} color={colors.textMuted} />
-          <Ionicons name="time-outline" size={12} color={colors.textMuted} />
-          <Ionicons name="person-outline" size={12} color={colors.textMuted} />
-          <Ionicons name="settings-outline" size={12} color={colors.textMuted} />
+          <Ionicons name="heart-outline" size={compact ? 11 : 12} color={colors.textMuted} />
+          <Ionicons name="time-outline" size={compact ? 11 : 12} color={colors.textMuted} />
+          <Ionicons name="person-outline" size={compact ? 11 : 12} color={colors.textMuted} />
+          <Ionicons name="settings-outline" size={compact ? 11 : 12} color={colors.textMuted} />
         </View>
       </View>
 
       {/* WCAG Contrast Strip */}
-      <View style={styles.contrastGrid}>
+      <View style={[styles.contrastGrid, compact && styles.contrastGridCompact]}>
         {contrastItems.map((item) => {
           const levelColor = getLevelColor(item.badge.level, theme);
           return (
@@ -181,6 +207,7 @@ export const ThemeLivePreview: React.FC<ThemeLivePreviewProps> = React.memo(({ t
               key={item.label}
               style={[
                 styles.contrastItem,
+                compact && styles.contrastItemCompact,
                 { backgroundColor: colors.card, borderColor: colors.border },
               ]}
             >

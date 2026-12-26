@@ -3,6 +3,23 @@ import { FONT_MONO, oledTheme } from '@/theme';
 
 export const appearanceStyles = StyleSheet.create({
   // Responsive Top Grid (stacked on phone/portrait, 2-col on tablet landscape)
+  stickyScrollContent: {
+    paddingHorizontal: 0,
+    paddingTop: 0,
+    paddingBottom: 40,
+  },
+  stickyPreviewContainer: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    zIndex: 10,
+  },
+  stickyScrollBody: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    gap: 16,
+  },
   topGrid: {
     flexDirection: 'column',
     gap: 16,
@@ -33,6 +50,29 @@ export const appearanceStyles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
+    alignContent: 'flex-start',
+  },
+  paletteGridLockedWrap: {
+    justifyContent: 'flex-start',
+  },
+  lightExtraHint: {
+    marginTop: 8,
+    borderRadius: oledTheme.radius.md,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  lightExtraHintText: {
+    fontSize: 10,
+    fontWeight: '800',
+    fontFamily: FONT_MONO,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
   },
   paletteCard: {
     borderRadius: oledTheme.radius.md,
@@ -217,7 +257,7 @@ export const appearanceStyles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    marginTop: 14,
+    marginBottom: 12,
   },
   modeToggleBtn: {
     flex: 1,
@@ -259,6 +299,13 @@ export const appearanceStyles = StyleSheet.create({
   },
 
   // Live Preview (Mobile-Accurate)
+  previewCardCompact: {
+    padding: 10,
+  },
+  previewTitleCompact: {
+    fontSize: 11,
+    marginBottom: 7,
+  },
   previewShell: {
     borderRadius: oledTheme.radius.md,
     borderWidth: 1,
@@ -267,6 +314,10 @@ export const appearanceStyles = StyleSheet.create({
   previewMain: {
     padding: 10,
     gap: 10,
+  },
+  previewMainCompact: {
+    padding: 7,
+    gap: 6,
   },
   previewSearchBar: {
     height: 28,
@@ -277,6 +328,10 @@ export const appearanceStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+  },
+  previewSearchBarCompact: {
+    height: 22,
+    paddingHorizontal: 8,
   },
   previewSearchText: {
     fontSize: 9,
@@ -289,6 +344,9 @@ export const appearanceStyles = StyleSheet.create({
     gap: 10,
     alignItems: 'stretch',
   },
+  previewContentRowCompact: {
+    gap: 8,
+  },
   previewPoster: {
     width: 72,
     minHeight: 78,
@@ -296,6 +354,11 @@ export const appearanceStyles = StyleSheet.create({
     borderWidth: 1.5,
     padding: 6,
     justifyContent: 'space-between',
+  },
+  previewPosterCompact: {
+    width: 58,
+    minHeight: 54,
+    padding: 5,
   },
   previewPosterBadge: {
     alignSelf: 'flex-start',
@@ -318,6 +381,9 @@ export const appearanceStyles = StyleSheet.create({
     minWidth: 0,
     justifyContent: 'space-between',
     gap: 6,
+  },
+  previewDetailsCompact: {
+    gap: 4,
   },
   previewHeading: {
     fontSize: 11,
@@ -342,6 +408,10 @@ export const appearanceStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  previewCtaCompact: {
+    height: 20,
+    paddingHorizontal: 8,
+  },
   previewCtaText: {
     fontSize: 9,
     fontWeight: '900',
@@ -355,6 +425,10 @@ export const appearanceStyles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  previewGhostBtnCompact: {
+    height: 20,
+    paddingHorizontal: 8,
   },
   previewGhostBtnText: {
     fontSize: 9,
@@ -389,6 +463,9 @@ export const appearanceStyles = StyleSheet.create({
     justifyContent: 'space-around',
     paddingHorizontal: 12,
   },
+  previewBottomNavCompact: {
+    height: 24,
+  },
   previewNavPill: {
     width: 34,
     height: 20,
@@ -397,10 +474,19 @@ export const appearanceStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  previewNavPillCompact: {
+    width: 30,
+    height: 17,
+    borderRadius: 6,
+  },
   contrastGrid: {
     flexDirection: 'row',
     gap: 6,
     marginTop: 10,
+  },
+  contrastGridCompact: {
+    marginTop: 6,
+    gap: 5,
   },
   contrastItem: {
     flex: 1,
@@ -410,6 +496,11 @@ export const appearanceStyles = StyleSheet.create({
     borderRadius: oledTheme.radius.sm,
     borderWidth: 1,
     gap: 3,
+  },
+  contrastItemCompact: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    gap: 2,
   },
   contrastItemLabel: {
     fontSize: 8,
