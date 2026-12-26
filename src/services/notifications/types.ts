@@ -118,28 +118,27 @@ export function normalizeUpdateCheckInterval(value: unknown): UpdateCheckInterva
   return DEFAULT_NOTIFICATION_SETTINGS.updateCheckIntervalMinutes;
 }
 
-export function normalizeNotificationSettings(
-  raw: Partial<NotificationSettings> | null | undefined
-): NotificationSettings {
-  if (!raw || typeof raw !== 'object') {
+export function normalizeNotificationSettings(raw: unknown): NotificationSettings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_NOTIFICATION_SETTINGS };
   }
+  const obj = raw as Record<string, unknown>;
   return {
-    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_NOTIFICATION_SETTINGS.enabled,
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_NOTIFICATION_SETTINGS.enabled,
     episodesEnabled:
-      typeof raw.episodesEnabled === 'boolean'
-        ? raw.episodesEnabled
+      typeof obj.episodesEnabled === 'boolean'
+        ? obj.episodesEnabled
         : DEFAULT_NOTIFICATION_SETTINGS.episodesEnabled,
     includeFavorites:
-      typeof raw.includeFavorites === 'boolean'
-        ? raw.includeFavorites
+      typeof obj.includeFavorites === 'boolean'
+        ? obj.includeFavorites
         : DEFAULT_NOTIFICATION_SETTINGS.includeFavorites,
-    episodeCheckIntervalMinutes: normalizeEpisodeCheckInterval(raw.episodeCheckIntervalMinutes),
+    episodeCheckIntervalMinutes: normalizeEpisodeCheckInterval(obj.episodeCheckIntervalMinutes),
     updatesEnabled:
-      typeof raw.updatesEnabled === 'boolean'
-        ? raw.updatesEnabled
+      typeof obj.updatesEnabled === 'boolean'
+        ? obj.updatesEnabled
         : DEFAULT_NOTIFICATION_SETTINGS.updatesEnabled,
-    updateCheckIntervalMinutes: normalizeUpdateCheckInterval(raw.updateCheckIntervalMinutes),
+    updateCheckIntervalMinutes: normalizeUpdateCheckInterval(obj.updateCheckIntervalMinutes),
   };
 }
 

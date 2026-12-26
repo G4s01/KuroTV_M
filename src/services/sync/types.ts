@@ -170,6 +170,92 @@ export function normalizeMalSettings(value: unknown): MalSettings {
   };
 }
 
+import {
+  APP_THEME_FAMILIES,
+  CUSTOM_THEME_PRESET_IDS,
+  DEFAULT_THEME_SETTINGS,
+  MAX_CUSTOM_THEMES,
+  createCustomThemeEntry,
+  createCustomThemeId,
+  createDefaultThemeSettings,
+  getUserCustomThemeById,
+  normalizeThemeSettings,
+  parseThemePaletteJson,
+  resolveThemeColors,
+  sanitizeCustomThemeColors,
+  sanitizeCustomThemeName,
+  sanitizeCustomThemes,
+  serializeThemePaletteJson,
+  type AppThemeFamily,
+  type AppThemeMode,
+  type CustomThemeEntry,
+  type ThemeColors,
+  type ThemeSettings,
+} from '../../theme/customPresets';
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  EPISODE_CHECK_INTERVAL_VALUES,
+  UPDATE_CHECK_INTERVAL_VALUES,
+  formatIntervalLabel,
+  formatIntervalShort,
+  normalizeEpisodeCheckInterval,
+  normalizeNotificationSettings,
+  normalizeUpdateCheckInterval,
+  type EpisodeCheckIntervalMinutes,
+  type NotificationSettings,
+  type UpdateCheckIntervalMinutes,
+} from '../notifications/types';
+
+export {
+  APP_THEME_FAMILIES,
+  CUSTOM_THEME_PRESET_IDS,
+  DEFAULT_NOTIFICATION_SETTINGS,
+  DEFAULT_THEME_SETTINGS,
+  EPISODE_CHECK_INTERVAL_VALUES,
+  MAX_CUSTOM_THEMES,
+  UPDATE_CHECK_INTERVAL_VALUES,
+  createCustomThemeEntry,
+  createCustomThemeId,
+  createDefaultThemeSettings,
+  formatIntervalLabel,
+  formatIntervalShort,
+  getUserCustomThemeById,
+  normalizeEpisodeCheckInterval,
+  normalizeNotificationSettings,
+  normalizeThemeSettings,
+  normalizeUpdateCheckInterval,
+  parseThemePaletteJson,
+  resolveThemeColors,
+  sanitizeCustomThemeColors,
+  sanitizeCustomThemeName,
+  sanitizeCustomThemes,
+  serializeThemePaletteJson,
+};
+export type {
+  AppThemeFamily,
+  AppThemeMode,
+  CustomThemeEntry,
+  EpisodeCheckIntervalMinutes,
+  NotificationSettings,
+  ThemeColors,
+  ThemeSettings,
+  UpdateCheckIntervalMinutes,
+};
+
+// ============================================================================
+// Download Confirmation Preference (matching KuroTV_S & DownloadSettings)
+// ============================================================================
+
+export const DEFAULT_CONFIRM_SINGLE_EPISODE_DOWNLOAD = false;
+
+/**
+ * Normalizes `confirmSingleEpisodeDownload`: preserves `false` explicitly and
+ * returns `false` for any non-boolean input.
+ */
+export function normalizeConfirmSingleEpisodeDownload(raw: unknown): boolean {
+  return typeof raw === 'boolean' ? raw : DEFAULT_CONFIRM_SINGLE_EPISODE_DOWNLOAD;
+}
+
 export interface SharedSettings {
   aniSkipSettings?: AniSkipSettings;
   endingThresholdSeconds?: number;
@@ -183,6 +269,9 @@ export interface SharedSettings {
   search_history?: SearchHistoryItem[];
   playerTapDelayMs?: number;
   malSettings?: MalSettings;
+  themeSettings?: ThemeSettings;
+  notificationSettings?: NotificationSettings;
+  confirmSingleEpisodeDownload?: boolean;
   [key: string]: any;
 }
 

@@ -4,6 +4,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CUSTOM_THEME_PRESETS,
+  CUSTOM_THEME_PRESET_IDS,
+  DEFAULT_LIGHT_COLORS,
+  DEFAULT_OLED_COLORS,
+  DEFAULT_THEME_SETTINGS,
+  MAX_CUSTOM_THEMES,
   QUICK_SWATCH_COLORS,
   THEME_PALETTES,
   THEME_TOKEN_GROUPS,
@@ -13,6 +18,9 @@ import {
   applyThemeFamily,
   colorToOpaqueHex,
   compositeRgba,
+  createCustomThemeEntry,
+  createCustomThemeId,
+  createDefaultThemeSettings,
   customTheme,
   deriveAccentTokens,
   formatRgba,
@@ -20,6 +28,7 @@ import {
   getContrastRatio,
   getContrastTextColor,
   getCustomThemePresetById,
+  getUserCustomThemeById,
   hexToHsv,
   hexToRgb,
   hsvToHex,
@@ -27,12 +36,19 @@ import {
   mixRgb,
   normalizeColorInput,
   normalizeHexColor,
+  normalizeThemeSettings,
   oledTheme,
+  lightTheme,
   parseColorToRgba,
+  parseThemePaletteJson,
   resolveTheme,
+  resolveThemeColors,
   rgbToHex,
   rgbaToHex8,
   sanitizeCustomThemeColors,
+  sanitizeCustomThemeName,
+  sanitizeCustomThemes,
+  serializeThemePaletteJson,
 } from '../src/theme/index';
 import { AppStorage, StorageKeys } from '../src/services/storage/index';
 
@@ -111,6 +127,8 @@ console.log('=== KuroTV Mobile: Custom Theme Studio Verification ===');
   assert.strictEqual(THEME_TOKEN_GROUPS.length, 4);
   assert.strictEqual(THEME_PALETTES.length, 5);
   assert.strictEqual(QUICK_SWATCH_COLORS.length, 16);
+  assert.strictEqual(CUSTOM_THEME_PRESET_IDS.length, 12);
+  assert.strictEqual(MAX_CUSTOM_THEMES, 24);
 
   const darkPresets = CUSTOM_THEME_PRESETS.filter((p) => p.mode === 'dark');
   const lightPresets = CUSTOM_THEME_PRESETS.filter((p) => p.mode === 'light');
@@ -130,34 +148,163 @@ console.log('=== KuroTV Mobile: Custom Theme Studio Verification ===');
     }
   }
 
-  // Verify tokenPath exists for mobile UI
   for (const meta of THEME_TOKEN_META) {
     assert.strictEqual(meta.tokenPath, `theme.colors.${meta.key}`);
   }
   console.log('✓ Token metadata & 12 preset integrity OK');
 }
 
-// 4. Sanitization & Alpha Rules
+// 4. Sanitization & Alpha Rules (strictly allow alpha ONLY on focusGlow & overlay)
 {
+  const alphaAllowed = THEME_TOKEN_META.filter((m) => m.allowAlpha).map((m) => m.key).sort();
+  assert.deepStrictEqual(alphaAllowed, ['focusGlow', 'overlay']);
+
+  const opaquePayload: Record<string, string> = {};
+  for (const meta of THEME_TOKEN_META) {
+    if (!meta.allowAlpha) {
+      opaquePayload[meta.key] = 'rgba(255, 0, 128, 0.5)';
+    }
+  }
+  assert.deepStrictEqual(sanitizeCustomThemeColors(opaquePayload), {});
+
   const cleaned = sanitizeCustomThemeColors({
     primary: '#ff00aa',
-    background: 'rgba(0, 0, 0, 0.5)', // opaque token rejects alpha
+    background: 'rgba(0, 0, 0, 0.5)', // opaque token rejects rgba alpha
+    card: '#00000080', // opaque token rejects hex8 alpha
+    surface: '#0008', // opaque token rejects hex4 alpha
+    text: 'transparent', // opaque token rejects transparent
     overlay: 'rgba(0, 0, 0, 0.5)', // allowed
     focusGlow: 'transparent', // allowed
     unknownKey: '#FFFFFF',
-    text: 'url(evil)',
+    accent: 'url(evil)',
   });
   assert.deepStrictEqual(cleaned, {
     primary: '#FF00AA',
     overlay: 'rgba(0, 0, 0, 0.5)',
     focusGlow: 'transparent',
   });
-  console.log('✓ Sanitization & alpha validation OK');
+  console.log('✓ Sanitization & strict alpha rules on all 19 tokens OK');
 }
 
-// 5. Dual-Mode Storage Isolation, Legacy Migration & Zero KuroSync Leakage
+// 5. User Custom Themes (`customThemes`) Sanitization, Cap 24, Collisions & Resolution
+{
+  assert.strictEqual(sanitizeCustomThemeName('  midnight   gold  '), 'MIDNIGHT GOLD');
+  assert.strictEqual(sanitizeCustomThemeName('x'.repeat(50)).length, 32);
+  assert.strictEqual(sanitizeCustomThemeName('   '), '');
+
+  const generatedId = createCustomThemeId('Midnight Gold', 1700000000000, 'abc1');
+  assert.strictEqual(generatedId, 'user-midnight-gold-abc1');
+
+  const created = createCustomThemeEntry({
+    name: 'ardesia',
+    mode: 'light',
+    colors: { primary: '#0f766e', background: 'rgba(0,0,0,0.5)' },
+    createdAt: 1000,
+  });
+  assert.strictEqual(created.name, 'ARDESIA');
+  assert.strictEqual(created.mode, 'light');
+  assert.strictEqual(created.colors.primary, '#0F766E');
+  // Rejected alpha background filled with light default
+  assert.strictEqual(created.colors.background, DEFAULT_LIGHT_COLORS.background);
+  assert.strictEqual(Object.keys(created.colors).length, 19);
+
+  // Reject collisions with curated preset IDs, invalid IDs, empty names
+  const sanitized = sanitizeCustomThemes([
+    { id: 'tokyo-night', name: 'HIJACK', mode: 'dark', colors: { primary: '#111111' } },
+    { id: 'mint-daylight', name: 'HIJACK2', mode: 'light', colors: {} },
+    { id: '-bad-start', name: 'BAD ID', mode: 'dark', colors: {} },
+    { id: 'has spaces', name: 'BAD ID 2', mode: 'dark', colors: {} },
+    { id: 'valid-empty-name', name: '   ', mode: 'dark', colors: {} },
+    {
+      id: 'user-dup',
+      name: 'OLD',
+      mode: 'dark',
+      colors: { primary: '#111111' },
+      createdAt: 100,
+      updatedAt: 200,
+    },
+    {
+      id: 'user-dup',
+      name: 'NEW',
+      mode: 'light',
+      colors: { primary: '#222222' },
+      createdAt: 100,
+      updatedAt: 500,
+    },
+    null,
+    'invalid',
+  ]);
+  assert.strictEqual(sanitized.length, 1);
+  assert.strictEqual(sanitized[0].id, 'user-dup');
+  assert.strictEqual(sanitized[0].name, 'NEW');
+  assert.strictEqual(sanitized[0].mode, 'light');
+  assert.strictEqual(sanitized[0].colors.primary, '#222222');
+  assert.strictEqual(sanitized[0].colors.background, DEFAULT_LIGHT_COLORS.background);
+  assert.strictEqual(getUserCustomThemeById(sanitized, 'user-dup')?.name, 'NEW');
+  assert.strictEqual(getUserCustomThemeById(sanitized, 'missing'), undefined);
+
+  // Cap at MAX_CUSTOM_THEMES (24)
+  const many = Array.from({ length: 30 }, (_, i) => ({
+    id: `user-theme-${i}`,
+    name: `TEMA ${i}`,
+    mode: i % 2 === 0 ? 'dark' : 'light',
+    colors: { primary: '#3B82F6' },
+    createdAt: i,
+    updatedAt: i,
+  }));
+  const capped = sanitizeCustomThemes(many);
+  assert.strictEqual(capped.length, MAX_CUSTOM_THEMES);
+
+  // normalizeThemeSettings rules
+  assert.deepStrictEqual(createDefaultThemeSettings(), DEFAULT_THEME_SETTINGS);
+  const legacyAlias = normalizeThemeSettings({ family: 'default', mode: 'dark' });
+  assert.strictEqual(legacyAlias.family, 'oled');
+
+  const customForcesNullPreset = normalizeThemeSettings({
+    family: 'custom',
+    presetId: 'tokyo-night',
+    mode: 'dark',
+    customThemes: [created],
+  });
+  assert.strictEqual(customForcesNullPreset.family, 'custom');
+  assert.strictEqual(customForcesNullPreset.presetId, null);
+
+  const curatedForcesOledAndMode = normalizeThemeSettings({
+    family: 'pikachu',
+    mode: 'dark',
+    presetId: 'sakura-light',
+  });
+  assert.strictEqual(curatedForcesOledAndMode.family, 'oled');
+  assert.strictEqual(curatedForcesOledAndMode.presetId, 'sakura-light');
+  assert.strictEqual(curatedForcesOledAndMode.mode, 'light');
+
+  const userThemeForcesOledAndMode = normalizeThemeSettings({
+    family: 'rainbow',
+    mode: 'dark',
+    presetId: created.id,
+    customThemes: [created],
+  });
+  assert.strictEqual(userThemeForcesOledAndMode.family, 'oled');
+  assert.strictEqual(userThemeForcesOledAndMode.presetId, created.id);
+  assert.strictEqual(userThemeForcesOledAndMode.mode, 'light');
+  assert.strictEqual(resolveThemeColors(userThemeForcesOledAndMode).primary, '#0F766E');
+
+  const unknownPresetResets = normalizeThemeSettings({
+    family: 'oled',
+    mode: 'light',
+    presetId: 'does-not-exist',
+    customThemes: [],
+  });
+  assert.strictEqual(unknownPresetResets.presetId, null);
+  assert.strictEqual(unknownPresetResets.family, 'oled');
+  assert.strictEqual(unknownPresetResets.mode, 'light');
+  console.log('✓ customThemes sanitization, collision rejection, cap 24 & normalization OK');
+}
+
+// 6. Dual-Mode Storage, Atomic themeSettings Snapshot & KuroSync Mutation Recording
 {
   AppStorage.resetCustomColors('custom');
+  AppStorage.remove(StorageKeys.CUSTOM_THEMES);
   AppStorage.remove(StorageKeys.THEME_PRESET_ID);
   AppStorage.remove(StorageKeys.SYNC_PENDING_MUTATIONS);
 
@@ -188,28 +335,143 @@ console.log('=== KuroTV Mobile: Custom Theme Studio Verification ===');
   AppStorage.setThemePresetId(null);
   assert.strictEqual(AppStorage.getThemePresetId(), undefined);
 
-  // Theme keys must stay local (no KuroSync sharedSettings mutation)
+  // Local theme changes queue atomic sharedSettings.themeSettings
+  AppStorage.clearPendingSyncMutations();
   AppStorage.saveSettings({
     themeFamily: 'custom',
-    themePresetId: 'tokyo-night',
+    themePresetId: '',
     customMode: 'light',
   });
-  const pending = AppStorage.getString(StorageKeys.SYNC_PENDING_MUTATIONS);
-  assert(!pending || !pending.includes('theme'), 'I temi non devono essere inviati a KuroSync');
-  console.log('✓ Dual-mode storage isolation & local-only persistence OK');
+  const pendingAfterLocal = AppStorage.getPendingSyncMutations();
+  assert(pendingAfterLocal.sharedSettings?.themeSettings, 'saveSettings locale deve accodare themeSettings');
+  assert.strictEqual(pendingAfterLocal.sharedSettings.themeSettings.family, 'custom');
+  assert.strictEqual(pendingAfterLocal.sharedSettings.themeSettings.mode, 'light');
+
+  // Remote sync apply MUST NOT queue mutations (anti-loop)
+  const remoteUserTheme = createCustomThemeEntry({
+    id: 'user-remote-gold',
+    name: 'REMOTE GOLD',
+    mode: 'dark',
+    colors: { primary: '#EAB308', background: '#0B0B0D' },
+    createdAt: 1000,
+    updatedAt: 2000,
+  });
+  AppStorage.clearPendingSyncMutations();
+  AppStorage.applyThemeSettingsSnapshot(
+    {
+      family: 'oled',
+      mode: 'dark',
+      presetId: remoteUserTheme.id,
+      modes: { oled: 'dark', pikachu: 'dark', orchid: 'dark', rainbow: 'dark', custom: 'light' },
+      customPalettes: { dark: {}, light: { primary: '#B45309' } },
+      customThemes: [remoteUserTheme],
+    },
+    true
+  );
+  assert.deepStrictEqual(AppStorage.getPendingSyncMutations(), {});
+  assert.strictEqual(AppStorage.getThemePresetId(), remoteUserTheme.id);
+  assert.strictEqual(AppStorage.getCustomThemes().length, 1);
+  assert.strictEqual(AppStorage.buildThemeSettingsSnapshot().presetId, remoteUserTheme.id);
+  console.log('✓ Dual-mode storage, atomic snapshot & anti-loop mutation recording OK');
 }
 
-// 6. Desktop <-> Mobile JSON Compatibility & Runtime Mode Resolution
+// 7. JSON Import/Export (Single, Flat, Dual-Mode) & Runtime Resolution
 {
   const tokyo = getCustomThemePresetById('tokyo-night')!;
-  const desktopJson = JSON.stringify({
-    version: 1,
+  const singleJson = serializeThemePaletteJson({
+    kind: 'single',
     mode: tokyo.mode,
     colors: tokyo.colors,
   });
-  const parsed = JSON.parse(desktopJson);
-  const sanitized = sanitizeCustomThemeColors(parsed.colors);
-  assert.strictEqual(Object.keys(sanitized).length, 19);
+  const parsedSingle = parseThemePaletteJson(singleJson, 'dark');
+  assert.strictEqual(parsedSingle.ok, true);
+  if (parsedSingle.ok && parsedSingle.kind === 'single') {
+    assert.strictEqual(parsedSingle.mode, 'dark');
+    assert.strictEqual(parsedSingle.tokenCount, 19);
+  } else {
+    assert.fail('Atteso risultato single');
+  }
+
+  const parsedFlat = parseThemePaletteJson(
+    JSON.stringify({ primary: '#7aa2f7', background: 'rgba(0,0,0,0.4)', overlay: 'rgba(0,0,0,0.7)' }),
+    'light'
+  );
+  assert.strictEqual(parsedFlat.ok, true);
+  if (parsedFlat.ok && parsedFlat.kind === 'single') {
+    assert.strictEqual(parsedFlat.mode, 'light');
+    assert.deepStrictEqual(parsedFlat.colors, {
+      primary: '#7AA2F7',
+      overlay: 'rgba(0, 0, 0, 0.7)',
+    });
+    assert.strictEqual(parsedFlat.tokenCount, 2);
+  } else {
+    assert.fail('Atteso risultato flat single');
+  }
+
+  const dualJson = serializeThemePaletteJson({
+    kind: 'dual',
+    customPalettes: {
+      dark: { primary: '#10b981', background: '#000000' },
+      light: { primary: '#047857', background: '#f3fbf8' },
+    },
+  });
+  const parsedDual = parseThemePaletteJson(dualJson, 'dark');
+  assert.strictEqual(parsedDual.ok, true);
+  if (parsedDual.ok && parsedDual.kind === 'dual') {
+    assert.strictEqual(parsedDual.darkCount, 2);
+    assert.strictEqual(parsedDual.lightCount, 2);
+    assert.strictEqual(parsedDual.tokenCount, 4);
+    assert.strictEqual(parsedDual.customPalettes.dark.primary, '#10B981');
+    assert.strictEqual(parsedDual.customPalettes.light.primary, '#047857');
+  } else {
+    assert.fail('Atteso risultato dual');
+  }
+
+  assert.strictEqual(parseThemePaletteJson('{bad json').ok, false);
+  assert.strictEqual(parseThemePaletteJson('[]').ok, false);
+  assert.strictEqual(
+    parseThemePaletteJson(JSON.stringify({ customPalettes: { dark: {}, light: {} } })).ok,
+    false
+  );
+
+  // Runtime restoration of user custom theme & removal fallback
+  const userLight = createCustomThemeEntry({
+    id: 'user-cream-light',
+    name: 'CREMA',
+    mode: 'light',
+    colors: { primary: '#92400E', background: '#FEF3C7' },
+    createdAt: 100,
+    updatedAt: 100,
+  });
+  AppStorage.applyThemeSettingsSnapshot(
+    {
+      family: 'oled',
+      mode: 'light',
+      presetId: userLight.id,
+      customThemes: [userLight],
+    },
+    true
+  );
+  initThemeFromStorage(AppStorage);
+  assert.strictEqual(UnistylesRuntime.themeName, 'light');
+  assert.strictEqual(UnistylesRuntime.colorScheme, 'light');
+  assert.strictEqual(lightTheme.colors.primary, '#92400E');
+  assert.strictEqual(lightTheme.colors.background, '#FEF3C7');
+
+  // Removing active user theme remotely falls back cleanly to oled/light
+  AppStorage.applyThemeSettingsSnapshot(
+    {
+      family: 'oled',
+      mode: 'light',
+      presetId: userLight.id,
+      customThemes: [],
+    },
+    true
+  );
+  initThemeFromStorage(AppStorage);
+  assert.strictEqual(UnistylesRuntime.themeName, 'light');
+  assert.strictEqual(AppStorage.getThemePresetId(), undefined);
+  assert.strictEqual(lightTheme.colors.primary, DEFAULT_LIGHT_COLORS.primary);
 
   const resolvedCustomLight = resolveTheme('custom', 'light', {
     background: '#FFF7FA',
@@ -228,31 +490,24 @@ console.log('=== KuroTV Mobile: Custom Theme Studio Verification ===');
   assert.strictEqual(customTheme.colors.primary, '#C2185B');
 
   // Persist preset and verify initThemeFromStorage restores exact preset colors
-  AppStorage.saveSettings({ themeFamily: 'default', themePresetId: 'nord-dark' });
+  AppStorage.saveSettings({ themeFamily: 'default', themePresetId: 'nord-dark' }, true);
   initThemeFromStorage(AppStorage);
   assert.strictEqual(UnistylesRuntime.themeName, 'oled');
   assert.strictEqual(UnistylesRuntime.colorScheme, 'dark');
   assert.strictEqual(oledTheme.colors.primary, '#88C0D0');
   assert.strictEqual(oledTheme.colors.background, '#12161D');
 
-  // Persist custom light palette and verify initThemeFromStorage restores custom light
-  AppStorage.setCustomThemePalette('light', { background: '#FFF7FA', primary: '#C2185B' });
-  AppStorage.saveSettings({ themeFamily: 'custom', themePresetId: '', customMode: 'light' });
-  initThemeFromStorage(AppStorage);
-  assert.strictEqual(UnistylesRuntime.themeName, 'custom');
-  assert.strictEqual(UnistylesRuntime.colorScheme, 'light');
-  assert.strictEqual(customTheme.colors.background, '#FFF7FA');
-  assert.strictEqual(customTheme.colors.primary, '#C2185B');
-
   // Cleanup back to pure OLED dark
   AppStorage.resetCustomColors('custom');
+  AppStorage.saveCustomThemes([], true);
   AppStorage.setThemePresetId(null);
-  AppStorage.saveSettings({ themeFamily: 'default', themeMode: 'oled', customMode: 'dark' });
+  AppStorage.saveSettings({ themeFamily: 'default', themeMode: 'oled', customMode: 'dark' }, true);
+  AppStorage.clearPendingSyncMutations();
   applyThemeFamily('default', 'dark');
-  console.log('✓ Desktop JSON compatibility & custom light colorScheme OK');
+  console.log('✓ JSON single/flat/dual & customThemes runtime restoration OK');
 }
 
-// 7. Always-Visible Unified Gallery & No Reset-to-Default on Single-Mode Presets
+// 8. Always-Visible Gallery, Conditional Studio, Sticky Preview & ConfirmModal Guards
 {
   const pairedKeys = new Set<string>();
   let darkOnlyCount = 0;
@@ -283,6 +538,10 @@ console.log('=== KuroTV Mobile: Custom Theme Studio Verification ===');
     unistylesSrc.includes('if (preset.pairedPresetId)'),
     'selectPresetTheme deve invertire modalità solo se il preset ha una variante accoppiata'
   );
+  assert(
+    unistylesSrc.includes('createCustomTheme') && unistylesSrc.includes('deleteCustomTheme'),
+    'ThemeProvider deve esporre CRUD completo per customThemes'
+  );
 
   const cardSrc = fs.readFileSync(
     path.resolve(__dirname, '../src/components/settings/ThemeSettingsCard.tsx'),
@@ -296,7 +555,37 @@ console.log('=== KuroTV Mobile: Custom Theme Studio Verification ===');
     cardSrc.includes('isAlreadyActive && !preset.pairedPresetId'),
     'ThemeSettingsCard deve rendere no-op il secondo tap sui preset senza variante alternativa'
   );
-  console.log('✓ Always-visible 14-card gallery & single-mode preset guard OK');
+  assert(cardSrc.includes('TEMI AGGIUNTIVI CREATI'), 'Sezione temi aggiuntivi mancante');
+  assert(cardSrc.includes('+ NUOVO TEMA'), 'Pulsante + NUOVO TEMA mancante');
+  assert(cardSrc.includes('ConfirmModal'), 'Eliminazione tema deve usare ConfirmModal');
+  assert(!cardSrc.includes('Alert.alert'), 'Vietato Alert.alert in ThemeSettingsCard');
+
+  const studioSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/components/settings/CustomThemeStudio.tsx'),
+    'utf-8'
+  );
+  assert(studioSrc.includes('CHIUDI STUDIO'), 'CustomThemeStudio deve avere pulsante CHIUDI STUDIO');
+  assert(!studioSrc.includes('Alert.alert'), 'Vietato Alert.alert in CustomThemeStudio');
+
+  const jsonModalSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/components/settings/JsonPaletteModal.tsx'),
+    'utf-8'
+  );
+  assert(jsonModalSrc.includes('parseThemePaletteJson'), 'JsonPaletteModal deve usare parseThemePaletteJson');
+  assert(jsonModalSrc.includes('serializeThemePaletteJson'), 'JsonPaletteModal deve usare serializeThemePaletteJson');
+  assert(jsonModalSrc.includes('DUAL-MODE'), 'JsonPaletteModal deve supportare export/import dual-mode');
+
+  const appearanceSrc = fs.readFileSync(
+    path.resolve(__dirname, '../app/settings/appearance.tsx'),
+    'utf-8'
+  );
+  assert(appearanceSrc.includes('isStudioVisible'), 'appearance.tsx deve rendere CustomThemeStudio condizionale');
+  assert(appearanceSrc.includes('stickyHeaderIndices={[0]}'), 'Preview deve essere sticky su smartphone');
+  assert(appearanceSrc.includes('wideStickyPreviewCol'), 'Preview deve restare fissa anche su tablet landscape');
+  assert(appearanceSrc.includes('CreateCustomThemeModal'), 'appearance.tsx deve montare CreateCustomThemeModal');
+  assert(appearanceSrc.includes('navBarMode'), 'navBarMode locale Android deve restare in appearance.tsx');
+
+  console.log('✓ Gallery, conditional studio, sticky preview & ConfirmModal guards OK');
 }
 
 console.log('\n🎉 TUTTI I TEST CUSTOM THEME STUDIO SUPERATI!\n');

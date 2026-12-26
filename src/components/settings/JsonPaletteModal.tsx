@@ -17,19 +17,30 @@ import { Ionicons } from '@expo/vector-icons';
 import { useBottomSheetDragDismiss } from '@/components/useBottomSheetDragDismiss';
 import {
   getContrastTextColor,
-  sanitizeCustomThemeColors,
+  parseThemePaletteJson,
+  serializeThemePaletteJson,
   type Theme,
   type ThemeColors,
   type ThemeMode,
 } from '@/theme';
 import { appearanceStyles as styles } from './appearance.styles';
 
+type ExportScope = 'single' | 'dual';
+
 export interface JsonPaletteModalProps {
   visible: boolean;
   mode: ThemeMode;
   colors: ThemeColors;
+  customPalettes: {
+    dark: Partial<ThemeColors>;
+    light: Partial<ThemeColors>;
+  };
   theme: Theme;
   onImport: (sanitizedColors: Partial<ThemeColors>, targetMode: ThemeMode) => void;
+  onImportDual?: (palettes: {
+    dark: Partial<ThemeColors>;
+    light: Partial<ThemeColors>;
+  }) => void;
   onClose: () => void;
 }
 
@@ -37,11 +48,14 @@ export const JsonPaletteModal: React.FC<JsonPaletteModalProps> = ({
   visible,
   mode,
   colors,
+  customPalettes,
   theme,
   onImport,
+  onImportDual,
   onClose,
 }) => {
   const insets = useSafeAreaInsets();
+  const [scope, setScope] = React.useState<ExportScope>('single');
   const [jsonError, setJsonError] = React.useState<string | null>(null);
   const [jsonNotice, setJsonNotice] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
@@ -56,9 +70,18 @@ export const JsonPaletteModal: React.FC<JsonPaletteModalProps> = ({
     onClose,
   });
 
+  const buildPayload = React.useCallback(
+    (targetScope: ExportScope): string =>
+      targetScope === 'dual'
+        ? serializeThemePaletteJson({ kind: 'dual', customPalettes })
+        : serializeThemePaletteJson({ kind: 'single', mode, colors }),
+    [colors, customPalettes, mode]
+  );
+
   React.useEffect(() => {
     if (visible) {
-      const payload = JSON.stringify({ version: 1, mode, colors }, null, 2);
+      const payload = buildPayload('single');
+      setScope('single');
       draftRef.current = payload;
       setDefaultText(payload);
       setInputKey((k) => k + 1);
@@ -69,6 +92,18 @@ export const JsonPaletteModal: React.FC<JsonPaletteModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
+  const handleScopeChange = (nextScope: ExportScope) => {
+    Haptics.selectionAsync().catch(() => {});
+    const payload = buildPayload(nextScope);
+    setScope(nextScope);
+    draftRef.current = payload;
+    setDefaultText(payload);
+    setInputKey((k) => k + 1);
+    setJsonError(null);
+    setJsonNotice(null);
+    setCopied(false);
+  };
+
   const handleClose = () => {
     Haptics.selectionAsync().catch(() => {});
     onClose();
@@ -76,14 +111,18 @@ export const JsonPaletteModal: React.FC<JsonPaletteModalProps> = ({
 
   const handleCopy = async () => {
     Haptics.selectionAsync().catch(() => {});
-    const payload = JSON.stringify({ version: 1, mode, colors }, null, 2);
+    const payload = draftRef.current.trim().length > 0 ? draftRef.current : buildPayload(scope);
     draftRef.current = payload;
     setDefaultText(payload);
     setInputKey((k) => k + 1);
     try {
       await Clipboard.setStringAsync(payload);
       setCopied(true);
-      setJsonNotice('PALETTE JSON COPIATA NEGLI APPUNTI.');
+      setJsonNotice(
+        scope === 'dual'
+          ? 'PALETTE DUAL-MODE JSON COPIATA NEGLI APPUNTI.'
+          : 'PALETTE JSON COPIATA NEGLI APPUNTI.'
+      );
       setJsonError(null);
       setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -114,42 +153,32 @@ export const JsonPaletteModal: React.FC<JsonPaletteModalProps> = ({
   const handleApply = () => {
     setJsonError(null);
     setJsonNotice(null);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(draftRef.current);
-    } catch {
+
+    const parsed = parseThemePaletteJson(draftRef.current, mode);
+    if (!parsed.ok) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      setJsonError('JSON NON VALIDO. CONTROLLA PARENTESI E VIRGOLE.');
+      setJsonError(parsed.error);
       return;
     }
 
-    const rawObj =
-      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : null;
-    if (!rawObj) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      setJsonError('IL JSON DEVE ESSERE UN OGGETTO CON I COLORI DEL TEMA.');
-      return;
-    }
-
-    const candidateColors =
-      rawObj.colors && typeof rawObj.colors === 'object' && !Array.isArray(rawObj.colors)
-        ? rawObj.colors
-        : rawObj;
-    const sanitized = sanitizeCustomThemeColors(candidateColors);
-    const count = Object.keys(sanitized).length;
-    if (count === 0) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-      setJsonError('NESSUN TOKEN COLORE VALIDO TROVATO NEL JSON.');
-      return;
-    }
-
-    const targetMode: ThemeMode =
-      rawObj.mode === 'light' || rawObj.mode === 'dark' ? rawObj.mode : mode;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    onImport(sanitized, targetMode);
-    setJsonNotice(`IMPORTATI ${count} COLORI IN CUSTOM ${targetMode.toUpperCase()}.`);
+    if (parsed.kind === 'dual') {
+      if (onImportDual) {
+        onImportDual(parsed.customPalettes);
+      } else {
+        if (parsed.darkCount > 0) onImport(parsed.customPalettes.dark, 'dark');
+        if (parsed.lightCount > 0) onImport(parsed.customPalettes.light, 'light');
+      }
+      setJsonNotice(
+        `IMPORTATI ${parsed.tokenCount} TOKEN (DARK: ${parsed.darkCount}, LIGHT: ${parsed.lightCount}).`
+      );
+      return;
+    }
+
+    onImport(parsed.colors, parsed.mode);
+    setJsonNotice(
+      `IMPORTATI ${parsed.tokenCount} TOKEN IN ${parsed.mode.toUpperCase()}.`
+    );
   };
 
   const primaryContrast = getContrastTextColor(theme.colors.primary);
@@ -204,7 +233,7 @@ export const JsonPaletteModal: React.FC<JsonPaletteModalProps> = ({
                   IMPORTA / ESPORTA JSON
                 </Text>
                 <Text style={[styles.sheetHeaderSub, { color: theme.colors.textMuted }]}>
-                  COMPATIBILE CON KUROTV DESKTOP
+                  SINGOLO, MAPPA PIATTA O DUAL-MODE • KUROTV &amp; KUROSYNC
                 </Text>
               </View>
               <Pressable
@@ -230,8 +259,48 @@ export const JsonPaletteModal: React.FC<JsonPaletteModalProps> = ({
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
+              <View style={styles.jsonScopeRow}>
+                {(
+                  [
+                    { id: 'single' as const, label: `SINGOLO (${mode.toUpperCase()})` },
+                    { id: 'dual' as const, label: 'DUAL-MODE (DARK + LIGHT)' },
+                  ] as const
+                ).map((item) => {
+                  const active = scope === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      style={({ pressed }) => [
+                        styles.jsonScopeBtn,
+                        {
+                          backgroundColor: active ? theme.colors.focusCard : theme.colors.card,
+                          borderColor: active ? theme.colors.primary : theme.colors.border,
+                          opacity: pressed ? 0.85 : 1,
+                        },
+                      ]}
+                      onPress={() => handleScopeChange(item.id)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`ESPORTA ${item.label}`}
+                    >
+                      <Text
+                        style={[
+                          styles.jsonScopeBtnText,
+                          { color: active ? theme.colors.text : theme.colors.textSecondary },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               <Text style={[styles.sectionMicroLabel, { color: theme.colors.textMuted }]}>
-                PALETTE COMPLETA (JSON)
+                {scope === 'dual'
+                  ? 'FORMATO DUAL-MODE ({ version: 1, customPalettes: { dark, light } })'
+                  : 'PALETTE COMPLETA (JSON SINGOLO O MAPPA PIATTA)'}
               </Text>
 
               <TextInput

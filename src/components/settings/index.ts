@@ -7,6 +7,7 @@ export * from './ThemeSettingsCard';
 export * from './ColorPickerPanel';
 export * from './ColorPickerBottomSheet';
 export * from './JsonPaletteModal';
+export * from './CreateCustomThemeModal';
 export * from './CustomThemeStudio';
 export * from './SourceSettingsCard';
 export * from './DefaultLinksSettingsCard';

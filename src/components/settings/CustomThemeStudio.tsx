@@ -1,16 +1,21 @@
 import React from 'react';
-import { View, Text, Pressable, ScrollView } from 'react-native';
+import { View, Text, Pressable, ScrollView, TextInput } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import {
+  DEFAULT_LIGHT_COLORS,
+  DEFAULT_OLED_COLORS,
   THEME_TOKEN_GROUPS,
   THEME_TOKEN_META,
   deriveAccentTokens,
   getContrastBadge,
   getContrastRatio,
   getContrastTextColor,
+  sanitizeCustomThemeName,
   useTheme,
+  type CustomThemeEntry,
+  type ThemeColors,
   type ThemeTokenGroupId,
   type ThemeTokenKey,
 } from '@/theme';
@@ -24,12 +29,22 @@ type FilterGroup = 'all' | ThemeTokenGroupId;
 export interface CustomThemeStudioProps {
   /** When true (tablet landscape), renders the picker inline side-by-side instead of a bottom sheet. */
   isMasterDetail?: boolean;
+  /** When set, edits this user-created theme instead of the global `customPalettes` scratchpad. */
+  editingCustomTheme?: CustomThemeEntry | null;
+  onCloseStudio?: () => void;
+  onImportDual?: (palettes: {
+    dark: Partial<ThemeColors>;
+    light: Partial<ThemeColors>;
+  }) => void;
   onPickerInteractionStart?: () => void;
   onPickerInteractionEnd?: () => void;
 }
 
 export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
   isMasterDetail = false,
+  editingCustomTheme = null,
+  onCloseStudio,
+  onImportDual,
   onPickerInteractionStart,
   onPickerInteractionEnd,
 }) => {
@@ -37,11 +52,15 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
     theme,
     mode,
     customColors,
+    customPalettes,
     setCustomToken,
     commitCustomPalette,
     setCustomPalette,
     resetCustomToken,
     resetCustomPalette,
+    updateCustomTheme,
+    renameCustomTheme,
+    deleteCustomTheme,
   } = useTheme();
 
   const [selectedTokenKey, setSelectedTokenKey] = React.useState<ThemeTokenKey>('primary');
@@ -49,12 +68,39 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
   const [isPickerSheetOpen, setIsPickerSheetOpen] = React.useState(false);
   const [isJsonModalOpen, setIsJsonModalOpen] = React.useState(false);
   const [showResetConfirm, setShowResetConfirm] = React.useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
 
-  const primaryContrast = getContrastTextColor(theme.colors.primary);
-  const overriddenKeys = React.useMemo(
-    () => new Set(Object.keys(customColors) as ThemeTokenKey[]),
-    [customColors]
-  );
+  // IME-safe uncontrolled rename input for user-created themes
+  const renameDraftRef = React.useRef('');
+  const [renameInputKey, setRenameInputKey] = React.useState(0);
+
+  React.useEffect(() => {
+    if (editingCustomTheme) {
+      renameDraftRef.current = editingCustomTheme.name;
+      setRenameInputKey((k) => k + 1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingCustomTheme?.id]);
+
+  const effectiveMode = editingCustomTheme ? editingCustomTheme.mode : mode;
+  const effectiveColors: ThemeColors = editingCustomTheme
+    ? editingCustomTheme.colors
+    : theme.colors;
+  const modeDefaults = effectiveMode === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_OLED_COLORS;
+
+  const primaryContrast = getContrastTextColor(effectiveColors.primary);
+  const overriddenKeys = React.useMemo(() => {
+    if (editingCustomTheme) {
+      const changed = new Set<ThemeTokenKey>();
+      for (const meta of THEME_TOKEN_META) {
+        if (editingCustomTheme.colors[meta.key] !== modeDefaults[meta.key]) {
+          changed.add(meta.key);
+        }
+      }
+      return changed;
+    }
+    return new Set(Object.keys(customColors) as ThemeTokenKey[]);
+  }, [editingCustomTheme, customColors, modeDefaults]);
 
   const filteredTokens = React.useMemo(() => {
     if (activeGroup === 'all') return THEME_TOKEN_META;
@@ -69,28 +115,78 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
 
   const paletteColors = React.useMemo(
     () => [
-      theme.colors.primary,
-      theme.colors.accent,
-      theme.colors.background,
-      theme.colors.card,
-      theme.colors.surface,
-      theme.colors.border,
-      theme.colors.text,
-      theme.colors.success,
+      effectiveColors.primary,
+      effectiveColors.accent,
+      effectiveColors.background,
+      effectiveColors.card,
+      effectiveColors.surface,
+      effectiveColors.border,
+      effectiveColors.text,
+      effectiveColors.success,
     ],
-    [theme.colors]
+    [effectiveColors]
   );
+
+  const handleTokenChange = (
+    key: ThemeTokenKey,
+    nextVal: string,
+    options?: { commit?: boolean }
+  ) => {
+    if (editingCustomTheme) {
+      updateCustomTheme(editingCustomTheme.id, { colors: { [key]: nextVal } }, options);
+      return;
+    }
+    setCustomToken(key, nextVal, options);
+  };
+
+  const handleTokenCommit = () => {
+    if (editingCustomTheme) {
+      // Pass empty patch so updateCustomTheme commits the latest colors from customThemesRef.current
+      updateCustomTheme(editingCustomTheme.id, {}, { commit: true });
+      return;
+    }
+    commitCustomPalette();
+  };
+
+  const handleTokenReset = (key: ThemeTokenKey) => {
+    if (editingCustomTheme) {
+      updateCustomTheme(
+        editingCustomTheme.id,
+        { colors: { [key]: modeDefaults[key] } },
+        { commit: true }
+      );
+      return;
+    }
+    resetCustomToken(key);
+  };
 
   const handleAutoDerive = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    const derived = deriveAccentTokens(theme.colors.primary, mode);
+    const derived = deriveAccentTokens(effectiveColors.primary, effectiveMode);
+    if (editingCustomTheme) {
+      updateCustomTheme(editingCustomTheme.id, { colors: derived }, { commit: true });
+      return;
+    }
     setCustomPalette(
       {
         ...customColors,
         ...derived,
       },
-      mode
+      effectiveMode
     );
+  };
+
+  const handleRenameSubmit = () => {
+    if (!editingCustomTheme) return;
+    const clean = sanitizeCustomThemeName(renameDraftRef.current);
+    if (!clean) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      return;
+    }
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    renameCustomTheme(editingCustomTheme.id, clean);
+    renameDraftRef.current = clean;
+    setRenameInputKey((k) => k + 1);
   };
 
   const handleTokenPress = (key: ThemeTokenKey) => {
@@ -106,13 +202,13 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
     if (!meta?.contrastAgainst) return null;
     if (meta.contrastAgainst === 'primaryContrast') {
       const ratio = getContrastRatio(
-        getContrastTextColor(theme.colors.primary),
-        theme.colors.primary
+        getContrastTextColor(effectiveColors.primary),
+        effectiveColors.primary
       );
       return getContrastBadge(ratio);
     }
     return getContrastBadge(
-      getContrastRatio(theme.colors[tokenKey], theme.colors[meta.contrastAgainst])
+      getContrastRatio(effectiveColors[tokenKey], effectiveColors[meta.contrastAgainst])
     );
   };
 
@@ -133,24 +229,77 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
         <View style={{ gap: 4 }}>
           <View style={styles.studioTitleRow}>
             <Text style={[styles.studioTitle, { color: theme.colors.text }]}>
-              STUDIO PERSONALIZZATO
+              {editingCustomTheme
+                ? `MODIFICA: ${editingCustomTheme.name}`
+                : 'STUDIO PERSONALIZZATO'}
             </Text>
-            <View style={[styles.studioModePill, { backgroundColor: theme.colors.primary }]}>
+            <View style={[styles.studioModePill, { backgroundColor: effectiveColors.primary }]}>
               <Ionicons
-                name={mode === 'dark' ? 'moon' : 'sunny'}
+                name={effectiveMode === 'dark' ? 'moon' : 'sunny'}
                 size={10}
                 color={primaryContrast}
               />
               <Text style={[styles.studioModePillText, { color: primaryContrast }]}>
-                {mode === 'dark' ? 'MODIFICA DARK' : 'MODIFICA LIGHT'}
+                {effectiveMode === 'dark' ? 'MODIFICA DARK' : 'MODIFICA LIGHT'}
               </Text>
             </View>
           </View>
           <Text style={[styles.studioSubtitle, { color: theme.colors.textSecondary }]}>
-            {overriddenKeys.size} / {THEME_TOKEN_META.length} TOKEN PERSONALIZZATI •{' '}
-            {isMasterDetail ? 'SELEZIONA UNA VOCE PER MODIFICARLA' : 'TOCCA UN COLORE PER APRIRE L’EDITOR'}
+            {overriddenKeys.size} / {THEME_TOKEN_META.length} TOKEN DIVERSI DAL DEFAULT •{' '}
+            {isMasterDetail
+              ? 'SELEZIONA UNA VOCE PER MODIFICARLA'
+              : 'TOCCA UN COLORE PER APRIRE L’EDITOR'}
           </Text>
         </View>
+
+        {editingCustomTheme && (
+          <View style={styles.studioRenameRow}>
+            <TextInput
+              key={`studio-rename-${editingCustomTheme.id}-${renameInputKey}`}
+              defaultValue={editingCustomTheme.name}
+              onChangeText={(txt) => {
+                renameDraftRef.current = txt;
+              }}
+              onSubmitEditing={handleRenameSubmit}
+              placeholder="NOME TEMA"
+              placeholderTextColor={theme.colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              autoComplete="off"
+              textContentType="none"
+              importantForAutofill="no"
+              maxLength={32}
+              style={[
+                styles.studioRenameInput,
+                {
+                  backgroundColor: theme.colors.card,
+                  borderColor: theme.colors.border,
+                  color: theme.colors.text,
+                },
+              ]}
+              accessibilityLabel="RINOMINA TEMA PERSONALIZZATO"
+            />
+            <Pressable
+              style={({ pressed }) => [
+                styles.studioRenameSaveBtn,
+                {
+                  backgroundColor: theme.colors.card,
+                  borderColor: theme.colors.primary,
+                  opacity: pressed ? 0.8 : 1,
+                },
+              ]}
+              onPress={handleRenameSubmit}
+              accessibilityRole="button"
+              accessibilityLabel="SALVA NOME TEMA"
+            >
+              <Ionicons name="checkmark" size={16} color={theme.colors.primary} />
+              <Text style={[styles.studioActionBtnText, { color: theme.colors.text }]}>
+                RINOMINA
+              </Text>
+            </Pressable>
+          </View>
+        )}
 
         <View style={styles.studioActionsRow}>
           <Pressable
@@ -208,11 +357,59 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
             }}
             disabled={isResetDisabled}
             accessibilityRole="button"
-            accessibilityLabel="RIPRISTINA TUTTI I COLORI PERSONALIZZATI"
+            accessibilityLabel="RIPRISTINA TUTTI I COLORI"
           >
             <Ionicons name="refresh" size={14} color={theme.colors.error} />
             <Text style={[styles.studioActionBtnText, { color: theme.colors.error }]}>RESET</Text>
           </Pressable>
+
+          {editingCustomTheme && (
+            <Pressable
+              style={({ pressed }) => [
+                styles.studioActionBtn,
+                {
+                  backgroundColor: theme.colors.card,
+                  borderColor: theme.colors.error,
+                  opacity: pressed ? 0.8 : 1,
+                },
+              ]}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setShowDeleteConfirm(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`ELIMINA TEMA ${editingCustomTheme.name}`}
+            >
+              <Ionicons name="trash-outline" size={14} color={theme.colors.error} />
+              <Text style={[styles.studioActionBtnText, { color: theme.colors.error }]}>
+                ELIMINA
+              </Text>
+            </Pressable>
+          )}
+
+          {onCloseStudio && (
+            <Pressable
+              style={({ pressed }) => [
+                styles.studioActionBtn,
+                {
+                  backgroundColor: theme.colors.card,
+                  borderColor: theme.colors.border,
+                  opacity: pressed ? 0.8 : 1,
+                },
+              ]}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                onCloseStudio();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="CHIUDI STUDIO"
+            >
+              <Ionicons name="close" size={15} color={theme.colors.textSecondary} />
+              <Text style={[styles.studioActionBtnText, { color: theme.colors.textSecondary }]}>
+                CHIUDI STUDIO
+              </Text>
+            </Pressable>
+          )}
         </View>
       </View>
 
@@ -248,7 +445,9 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
                   styles.groupTabText,
                   {
                     color:
-                      activeGroup === 'all' ? primaryContrast : theme.colors.textSecondary,
+                      activeGroup === 'all'
+                        ? getContrastTextColor(theme.colors.primary)
+                        : theme.colors.textSecondary,
                   },
                 ]}
               >
@@ -281,7 +480,9 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
                     style={[
                       styles.groupTabText,
                       {
-                        color: isSelected ? primaryContrast : theme.colors.textSecondary,
+                        color: isSelected
+                          ? getContrastTextColor(theme.colors.primary)
+                          : theme.colors.textSecondary,
                       },
                     ]}
                   >
@@ -295,7 +496,7 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
           {/* Flat Token List (no nested vertical ScrollView) */}
           <View style={styles.tokenRowsList}>
             {filteredTokens.map((token) => {
-              const tokenValue = theme.colors[token.key];
+              const tokenValue = effectiveColors[token.key];
               const isSelected = isMasterDetail && selectedMeta.key === token.key;
               const isOverridden = overriddenKeys.has(token.key);
               const contrastBadge = getTokenContrastBadge(token.key);
@@ -383,7 +584,7 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
                       ]}
                       onPress={() => {
                         Haptics.selectionAsync().catch(() => {});
-                        resetCustomToken(token.key);
+                        handleTokenReset(token.key);
                       }}
                       accessibilityRole="button"
                       accessibilityLabel={`RIPRISTINA ${token.label}`}
@@ -407,13 +608,15 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
           >
             <ColorPickerPanel
               meta={selectedMeta}
-              value={theme.colors[selectedMeta.key]}
+              value={effectiveColors[selectedMeta.key]}
               isOverridden={overriddenKeys.has(selectedMeta.key)}
               paletteColors={paletteColors}
               theme={theme}
-              onChange={(nextVal, options) => setCustomToken(selectedMeta.key, nextVal, options)}
-              onCommit={commitCustomPalette}
-              onReset={() => resetCustomToken(selectedMeta.key)}
+              onChange={(nextVal, options) =>
+                handleTokenChange(selectedMeta.key, nextVal, options)
+              }
+              onCommit={handleTokenCommit}
+              onReset={() => handleTokenReset(selectedMeta.key)}
               onInteractionStart={onPickerInteractionStart}
               onInteractionEnd={onPickerInteractionEnd}
             />
@@ -426,42 +629,92 @@ export const CustomThemeStudio: React.FC<CustomThemeStudioProps> = ({
         <ColorPickerBottomSheet
           visible={isPickerSheetOpen}
           meta={selectedMeta}
-          value={theme.colors[selectedMeta.key]}
+          value={effectiveColors[selectedMeta.key]}
           isOverridden={overriddenKeys.has(selectedMeta.key)}
           paletteColors={paletteColors}
           theme={theme}
-          onChange={(nextVal, options) => setCustomToken(selectedMeta.key, nextVal, options)}
-          onCommit={commitCustomPalette}
-          onReset={() => resetCustomToken(selectedMeta.key)}
+          onChange={(nextVal, options) =>
+            handleTokenChange(selectedMeta.key, nextVal, options)
+          }
+          onCommit={handleTokenCommit}
+          onReset={() => handleTokenReset(selectedMeta.key)}
           onClose={() => setIsPickerSheetOpen(false)}
         />
       )}
 
-      {/* JSON Import / Export Bottom Sheet */}
+      {/* JSON Import / Export Bottom Sheet (Single / Flat / Dual-Mode) */}
       <JsonPaletteModal
         visible={isJsonModalOpen}
-        mode={mode}
-        colors={theme.colors}
+        mode={effectiveMode}
+        colors={effectiveColors}
+        customPalettes={customPalettes}
         theme={theme}
-        onImport={(sanitized, targetMode) => setCustomPalette(sanitized, targetMode)}
+        onImport={(sanitized, targetMode) => {
+          if (editingCustomTheme) {
+            updateCustomTheme(editingCustomTheme.id, { colors: sanitized }, { commit: true });
+            return;
+          }
+          setCustomPalette(sanitized, targetMode);
+        }}
+        onImportDual={(palettes) => {
+          if (onImportDual) {
+            onImportDual(palettes);
+            return;
+          }
+          setCustomPalette(palettes.dark, 'dark');
+          setCustomPalette(palettes.light, 'light');
+        }}
         onClose={() => setIsJsonModalOpen(false)}
       />
 
-      {/* Reset All ConfirmModal (AGENTS.md §1.4 - no Alert.alert) */}
+      {/* Reset All ConfirmModal (AGENTS.md §1.4) */}
       <ConfirmModal
         visible={showResetConfirm}
-        title="RIPRISTINA TEMA PERSONALIZZATO"
-        message={`VUOI AZZERARE TUTTI I COLORI PERSONALIZZATI DELLA MODALITÀ ${mode === 'dark' ? 'DARK' : 'LIGHT'} E TORNARE AI VALORI PREDEFINITI?`}
+        title={editingCustomTheme ? 'RIPRISTINA COLORI TEMA' : 'RIPRISTINA TEMA PERSONALIZZATO'}
+        message={
+          editingCustomTheme
+            ? `VUOI RIPRISTINARE TUTTI I 19 COLORI DI "${editingCustomTheme.name}" AI VALORI BASE ${effectiveMode.toUpperCase()}?`
+            : `VUOI AZZERARE TUTTI I COLORI PERSONALIZZATI DELLA MODALITÀ ${effectiveMode === 'dark' ? 'DARK' : 'LIGHT'} E TORNARE AI VALORI PREDEFINITI?`
+        }
         icon="refresh-outline"
         iconColor={theme.colors.error}
         confirmText="RIPRISTINA"
         confirmColor={theme.colors.error}
         cancelText="ANNULLA"
         onConfirm={() => {
-          resetCustomPalette(mode);
+          if (editingCustomTheme) {
+            updateCustomTheme(
+              editingCustomTheme.id,
+              { colors: { ...modeDefaults } },
+              { commit: true }
+            );
+          } else {
+            resetCustomPalette(effectiveMode);
+          }
           setShowResetConfirm(false);
         }}
         onCancel={() => setShowResetConfirm(false)}
+      />
+
+      {/* Delete Custom Theme ConfirmModal (AGENTS.md §1.4) */}
+      <ConfirmModal
+        visible={showDeleteConfirm && Boolean(editingCustomTheme)}
+        title="ELIMINA TEMA AGGIUNTIVO"
+        message={`VUOI ELIMINARE "${editingCustomTheme?.name || ''}"? LA RIMOZIONE VERRÀ SINCRONIZZATA CON KUROSYNC SU TUTTI I DISPOSITIVI.`}
+        icon="trash-outline"
+        iconColor={theme.colors.error}
+        confirmText="ELIMINA"
+        confirmColor={theme.colors.error}
+        cancelText="ANNULLA"
+        onConfirm={() => {
+          const targetId = editingCustomTheme?.id;
+          setShowDeleteConfirm(false);
+          if (targetId) {
+            deleteCustomTheme(targetId);
+            onCloseStudio?.();
+          }
+        }}
+        onCancel={() => setShowDeleteConfirm(false)}
       />
     </View>
   );

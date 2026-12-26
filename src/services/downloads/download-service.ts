@@ -4,6 +4,7 @@ import * as Network from 'expo-network';
 import * as Haptics from 'expo-haptics';
 import { AppStorage } from '../storage';
 import { AnimeWorldScraper, ProviderRegistry } from '../scraper';
+import { normalizeConfirmSingleEpisodeDownload } from '../sync/types';
 import type { Episode } from '@/types';
 import type {
   DownloadItem,
@@ -74,7 +75,9 @@ class DownloadManager {
       this.settings = {
         ...DEFAULT_DOWNLOAD_SETTINGS,
         ...saved,
-        confirmSingleEpisodeDownload: Boolean(saved.confirmSingleEpisodeDownload),
+        confirmSingleEpisodeDownload: normalizeConfirmSingleEpisodeDownload(
+          saved.confirmSingleEpisodeDownload
+        ),
       };
     }
   }
@@ -175,7 +178,29 @@ class DownloadManager {
   }
 
   public setConfirmSingleEpisodeDownload(enabled: boolean): void {
-    this.settings.confirmSingleEpisodeDownload = enabled;
+    const normalized = normalizeConfirmSingleEpisodeDownload(enabled);
+    this.settings.confirmSingleEpisodeDownload = normalized;
+    this.saveSettings();
+    AppStorage.recordSyncMutation('sharedSettings', {
+      confirmSingleEpisodeDownload: normalized,
+    });
+  }
+
+  public applyRemoteConfirmSingleEpisodeDownload(enabled: boolean): void {
+    const normalized = normalizeConfirmSingleEpisodeDownload(enabled);
+    const rawSaved = AppStorage.getObject<Partial<DownloadSettings>>(STORAGE_KEY_SETTINGS);
+    this.settings = {
+      ...DEFAULT_DOWNLOAD_SETTINGS,
+      customDirectoryUri:
+        rawSaved && 'customDirectoryUri' in rawSaved
+          ? (rawSaved.customDirectoryUri ?? null)
+          : this.settings.customDirectoryUri,
+      wifiOnly:
+        rawSaved && typeof rawSaved.wifiOnly === 'boolean'
+          ? rawSaved.wifiOnly
+          : this.settings.wifiOnly,
+      confirmSingleEpisodeDownload: normalized,
+    };
     this.saveSettings();
   }
 

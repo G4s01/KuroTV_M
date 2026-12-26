@@ -8,10 +8,12 @@ import {
 } from './background-check';
 import { NotificationsService } from './notifications-service';
 import { syncBackgroundTaskRegistrationAsync } from './background-task';
-import type {
-  NotificationPermissionInfo,
-  NotificationRuntimeState,
-  NotificationSettings,
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  normalizeNotificationSettings,
+  type NotificationPermissionInfo,
+  type NotificationRuntimeState,
+  type NotificationSettings,
 } from './types';
 
 type Listener = () => void;
@@ -53,7 +55,22 @@ export const NotificationStore = {
   getPermission: (): NotificationPermissionInfo => cachedPermission,
 
   updateSettings: (partial: Partial<NotificationSettings>): NotificationSettings => {
-    const next = writeNotificationSettings(partial);
+    const next = writeNotificationSettings(partial, false);
+    notifySettings();
+    syncBackgroundTaskRegistrationAsync(next).catch(() => {});
+    return next;
+  },
+
+  applyRemoteSettings: (raw: unknown): NotificationSettings => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return readNotificationSettings();
+    }
+    const normalized = normalizeNotificationSettings({
+      ...DEFAULT_NOTIFICATION_SETTINGS,
+      ...readNotificationSettings(),
+      ...(raw as Partial<NotificationSettings>),
+    });
+    const next = writeNotificationSettings(normalized, true);
     notifySettings();
     syncBackgroundTaskRegistrationAsync(next).catch(() => {});
     return next;

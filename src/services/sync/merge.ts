@@ -1,6 +1,14 @@
 import {
+  APP_THEME_FAMILIES,
+  normalizeConfirmSingleEpisodeDownload,
   normalizeMalSettings,
+  normalizeNotificationSettings,
+  normalizeThemeSettings,
+  sanitizeCustomThemeColors,
+  sanitizeCustomThemes,
   type AnimeItem,
+  type AppThemeFamily,
+  type AppThemeMode,
   type ContinueWatchingItem,
   type WatchHistoryItem,
   type WatchProgressItem,
@@ -8,7 +16,116 @@ import {
   type LocalStorageState,
   type RemotePullResponse,
   type MergeResult,
+  type NotificationSettings,
+  type ThemeSettings,
 } from './types';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Merges two ThemeSettings snapshots deterministically (base <- incoming):
+ * - `customPalettes`: preserves `dark` if only `light` is provided (and vice versa), while propagating explicit `{ dark: {} }` resets.
+ * - `modes`: merges per family cleanly (supporting legacy `'default'` alias -> `'oled'`).
+ * - `customThemes`: if omitted/`undefined` in incoming, preserves base themes; if present as an array (including `[]`), adopts sanitized incoming themes so deletions propagate cleanly.
+ */
+export function mergeThemeSettings(localRaw: unknown, remoteRaw: unknown): ThemeSettings {
+  const hasLocal = isPlainObject(localRaw);
+  const hasRemote = isPlainObject(remoteRaw);
+  if (!hasLocal && hasRemote) {
+    return normalizeThemeSettings(remoteRaw);
+  }
+  const localNorm = normalizeThemeSettings(localRaw);
+  if (!hasRemote) {
+    return localNorm;
+  }
+
+  const remoteObj = remoteRaw as Record<string, unknown>;
+  const hasFamily = 'family' in remoteObj && remoteObj.family !== undefined;
+  const hasPresetId = 'presetId' in remoteObj && remoteObj.presetId !== undefined;
+  const hasMode = 'mode' in remoteObj && remoteObj.mode !== undefined;
+
+  const mergedModes: Record<AppThemeFamily, AppThemeMode> = { ...localNorm.modes };
+  if (isPlainObject(remoteObj.modes)) {
+    for (const key of APP_THEME_FAMILIES) {
+      const val = remoteObj.modes[key];
+      if (val === 'dark' || val === 'light') {
+        mergedModes[key] = val;
+      } else if (
+        key === 'oled' &&
+        (remoteObj.modes.default === 'dark' || remoteObj.modes.default === 'light')
+      ) {
+        mergedModes.oled = remoteObj.modes.default;
+      }
+    }
+  }
+
+  const mergedPalettes = {
+    dark: { ...localNorm.customPalettes.dark },
+    light: { ...localNorm.customPalettes.light },
+  };
+  if (isPlainObject(remoteObj.customPalettes)) {
+    if ('dark' in remoteObj.customPalettes && remoteObj.customPalettes.dark !== undefined) {
+      mergedPalettes.dark = sanitizeCustomThemeColors(remoteObj.customPalettes.dark);
+    }
+    if ('light' in remoteObj.customPalettes && remoteObj.customPalettes.light !== undefined) {
+      mergedPalettes.light = sanitizeCustomThemeColors(remoteObj.customPalettes.light);
+    }
+  }
+
+  const mergedCustomThemes =
+    'customThemes' in remoteObj && remoteObj.customThemes !== undefined
+      ? sanitizeCustomThemes(remoteObj.customThemes)
+      : localNorm.customThemes;
+
+  return normalizeThemeSettings({
+    family: hasFamily ? remoteObj.family : localNorm.family,
+    mode: hasMode ? remoteObj.mode : localNorm.mode,
+    presetId: hasPresetId
+      ? remoteObj.presetId
+      : hasFamily && remoteObj.family === 'custom'
+        ? null
+        : localNorm.presetId,
+    modes: mergedModes,
+    customPalettes: mergedPalettes,
+    customThemes: mergedCustomThemes,
+  });
+}
+
+/**
+ * Merges two NotificationSettings snapshots deterministically while strictly preserving `false` booleans.
+ */
+export function mergeNotificationSettings(
+  localRaw: unknown,
+  remoteRaw: unknown
+): NotificationSettings {
+  const hasLocal = isPlainObject(localRaw);
+  const hasRemote = isPlainObject(remoteRaw);
+  if (!hasLocal && hasRemote) {
+    return normalizeNotificationSettings(remoteRaw);
+  }
+  const localNorm = normalizeNotificationSettings(localRaw);
+  if (!hasRemote) {
+    return localNorm;
+  }
+
+  const remoteObj = remoteRaw as Record<string, unknown>;
+  const combined: Record<string, unknown> = { ...localNorm };
+  for (const key of [
+    'enabled',
+    'episodesEnabled',
+    'includeFavorites',
+    'episodeCheckIntervalMinutes',
+    'updatesEnabled',
+    'updateCheckIntervalMinutes',
+  ] as const) {
+    if (key in remoteObj && remoteObj[key] !== undefined) {
+      combined[key] = remoteObj[key];
+    }
+  }
+  return normalizeNotificationSettings(combined);
+}
 
 /**
  * Pure, deterministic function that merges local MMKV state with server pull deltas.
@@ -237,19 +354,81 @@ export function mergeLocalAndRemote(
   }
 
   // --------------------------------------------------------------------------
-  // 5. Shared Settings
+  // 5. Shared Settings (priority: local -> remote -> localPendingMutations.sharedSettings)
   // --------------------------------------------------------------------------
-  const sharedSettings: Record<string, any> = {
-    ...local.sharedSettings,
-    ...remote.deltas?.sharedSettings,
-    ...(localPendingMutations?.sharedSettings || {}),
-  };
+  const localShared = isPlainObject(local.sharedSettings) ? local.sharedSettings : undefined;
+  const remoteShared = isPlainObject(remote.deltas?.sharedSettings)
+    ? remote.deltas.sharedSettings
+    : undefined;
+  const pendingShared = isPlainObject(localPendingMutations?.sharedSettings)
+    ? localPendingMutations.sharedSettings
+    : undefined;
+
+  const sharedSettings: Record<string, any> = {};
+  for (const source of [localShared, remoteShared, pendingShared]) {
+    if (!source) continue;
+    for (const [key, value] of Object.entries(source)) {
+      if (value !== undefined) {
+        sharedSettings[key] = value;
+      }
+    }
+  }
   if (
     'malSettings' in sharedSettings &&
     sharedSettings.malSettings !== undefined &&
     sharedSettings.malSettings !== null
   ) {
     sharedSettings.malSettings = normalizeMalSettings(sharedSettings.malSettings);
+  }
+
+  // Merge themeSettings without fabricating the key on legacy payloads
+  const hasLocalTheme = isPlainObject(localShared?.themeSettings);
+  const hasRemoteTheme = isPlainObject(remoteShared?.themeSettings);
+  const hasPendingTheme = isPlainObject(pendingShared?.themeSettings);
+  if (hasLocalTheme || hasRemoteTheme || hasPendingTheme) {
+    let mergedTheme: unknown =
+      hasLocalTheme || hasRemoteTheme
+        ? mergeThemeSettings(localShared?.themeSettings, remoteShared?.themeSettings)
+        : undefined;
+    if (hasPendingTheme) {
+      mergedTheme = mergeThemeSettings(mergedTheme, pendingShared?.themeSettings);
+    }
+    sharedSettings.themeSettings = normalizeThemeSettings(mergedTheme);
+  } else if ('themeSettings' in sharedSettings && !isPlainObject(sharedSettings.themeSettings)) {
+    delete sharedSettings.themeSettings;
+  }
+
+  // Merge notificationSettings without fabricating the key on legacy payloads
+  const hasLocalNotif = isPlainObject(localShared?.notificationSettings);
+  const hasRemoteNotif = isPlainObject(remoteShared?.notificationSettings);
+  const hasPendingNotif = isPlainObject(pendingShared?.notificationSettings);
+  if (hasLocalNotif || hasRemoteNotif || hasPendingNotif) {
+    let mergedNotif: unknown =
+      hasLocalNotif || hasRemoteNotif
+        ? mergeNotificationSettings(
+            localShared?.notificationSettings,
+            remoteShared?.notificationSettings
+          )
+        : undefined;
+    if (hasPendingNotif) {
+      mergedNotif = mergeNotificationSettings(mergedNotif, pendingShared?.notificationSettings);
+    }
+    sharedSettings.notificationSettings = normalizeNotificationSettings(mergedNotif);
+  } else if (
+    'notificationSettings' in sharedSettings &&
+    !isPlainObject(sharedSettings.notificationSettings)
+  ) {
+    delete sharedSettings.notificationSettings;
+  }
+
+  // Normalize confirmSingleEpisodeDownload preserving explicit `false` (never fabricate when absent)
+  if (
+    'confirmSingleEpisodeDownload' in sharedSettings &&
+    sharedSettings.confirmSingleEpisodeDownload !== undefined
+  ) {
+    sharedSettings.confirmSingleEpisodeDownload = normalizeConfirmSingleEpisodeDownload(
+      sharedSettings.confirmSingleEpisodeDownload
+    );
   }
 
   // --------------------------------------------------------------------------

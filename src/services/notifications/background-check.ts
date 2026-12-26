@@ -47,11 +47,15 @@ export function readNotificationSettings(): NotificationSettings {
 }
 
 export function writeNotificationSettings(
-  partial: Partial<NotificationSettings>
+  partial: Partial<NotificationSettings>,
+  isRemoteSync = false
 ): NotificationSettings {
   const current = readNotificationSettings();
   const next = normalizeNotificationSettings({ ...current, ...partial });
   AppStorage.setNotificationSettingsRaw(next as unknown as Record<string, unknown>);
+  if (!isRemoteSync) {
+    AppStorage.recordSyncMutation('sharedSettings', { notificationSettings: next });
+  }
   return next;
 }
 

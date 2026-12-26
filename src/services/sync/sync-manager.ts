@@ -17,8 +17,13 @@ import {
 } from '../mal/config';
 import { MalAuthService } from '../mal/auth';
 import { MalSyncService } from '../mal/sync';
+import { NotificationStore, readNotificationSettings } from '../notifications';
+import { DownloadService } from '../downloads';
 import {
+  normalizeConfirmSingleEpisodeDownload,
   normalizeMalSettings,
+  normalizeNotificationSettings,
+  normalizeThemeSettings,
   type DeltaPushRequest,
   type LocalStorageState,
   type ProfileItem,
@@ -146,7 +151,76 @@ export function classifySyncError(
 
 export { parseKuroSyncDeepLink, type ParsedKuroSyncDeepLink };
 
-function sanitizePushPayload(
+const EXCLUDED_SHARED_SETTING_KEYS = new Set([
+  'player.brightness',
+  'navBarMode',
+  'customDirectoryUri',
+  'wifiOnly',
+  'NOTIFICATION_STATE',
+  'batteryPromptSilenced',
+  'lastEpisodeCheckAt',
+  'lastUpdateCheckAt',
+  'notifiedEpisodes',
+  'lastNotifiedUpdateVersionCode',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function applyMergedSharedSettings(
+  mergedSharedSettings: Record<string, any> | undefined,
+  options: {
+    scopeId: string;
+    notifyMalIfMissing?: boolean;
+  }
+): void {
+  let appliedRemoteMalSettings = false;
+  if (mergedSharedSettings && Object.keys(mergedSharedSettings).length > 0) {
+    const {
+      malSettings: mergedMalSettings,
+      themeSettings: mergedThemeSettings,
+      notificationSettings: mergedNotificationSettings,
+      confirmSingleEpisodeDownload: mergedConfirmSingleEpisodeDownload,
+      ...rawAppSharedSettings
+    } = mergedSharedSettings;
+
+    const appSharedSettings: Record<string, any> = {};
+    for (const [key, value] of Object.entries(rawAppSharedSettings)) {
+      if (!EXCLUDED_SHARED_SETTING_KEYS.has(key) && value !== undefined) {
+        appSharedSettings[key] = value;
+      }
+    }
+    if (Object.keys(appSharedSettings).length > 0) {
+      AppStorage.saveSettings(appSharedSettings, true);
+    }
+
+    if (isPlainObject(mergedThemeSettings)) {
+      AppStorage.applyThemeSettingsSnapshot(mergedThemeSettings, true);
+    }
+
+    if (isPlainObject(mergedNotificationSettings)) {
+      NotificationStore.applyRemoteSettings(mergedNotificationSettings);
+    }
+
+    if (mergedConfirmSingleEpisodeDownload !== undefined) {
+      DownloadService.applyRemoteConfirmSingleEpisodeDownload(
+        normalizeConfirmSingleEpisodeDownload(mergedConfirmSingleEpisodeDownload)
+      );
+    }
+
+    if (options.scopeId !== 'local' && isPlainObject(mergedMalSettings)) {
+      saveMalSettings(mergedMalSettings, options.scopeId, true);
+      appliedRemoteMalSettings = true;
+    }
+  }
+
+  if (options.notifyMalIfMissing && !appliedRemoteMalSettings) {
+    notifyMalSettingsListeners(getMalSettings(options.scopeId));
+  }
+}
+
+export function sanitizePushPayload(
   payload: DeltaPushRequest,
   includeMalAuth = AppStorage.getSyncServerSupportsMalAuth()
 ): DeltaPushRequest {
@@ -239,18 +313,41 @@ function sanitizePushPayload(
       }));
   }
 
-  if (sanitized.sharedSettings && typeof sanitized.sharedSettings === 'object' && !Array.isArray(sanitized.sharedSettings)) {
-    const nextSharedSettings: Record<string, any> = { ...sanitized.sharedSettings };
+  if (isPlainObject(sanitized.sharedSettings)) {
+    const nextSharedSettings: Record<string, any> = {};
+    for (const [key, value] of Object.entries(sanitized.sharedSettings)) {
+      if (EXCLUDED_SHARED_SETTING_KEYS.has(key) || value === undefined) {
+        continue;
+      }
+      nextSharedSettings[key] = value;
+    }
     if ('malSettings' in nextSharedSettings) {
-      if (
-        nextSharedSettings.malSettings &&
-        typeof nextSharedSettings.malSettings === 'object' &&
-        !Array.isArray(nextSharedSettings.malSettings)
-      ) {
+      if (isPlainObject(nextSharedSettings.malSettings)) {
         nextSharedSettings.malSettings = normalizeMalSettings(nextSharedSettings.malSettings);
       } else {
         delete nextSharedSettings.malSettings;
       }
+    }
+    if ('themeSettings' in nextSharedSettings) {
+      if (isPlainObject(nextSharedSettings.themeSettings)) {
+        nextSharedSettings.themeSettings = normalizeThemeSettings(nextSharedSettings.themeSettings);
+      } else {
+        delete nextSharedSettings.themeSettings;
+      }
+    }
+    if ('notificationSettings' in nextSharedSettings) {
+      if (isPlainObject(nextSharedSettings.notificationSettings)) {
+        nextSharedSettings.notificationSettings = normalizeNotificationSettings(
+          nextSharedSettings.notificationSettings
+        );
+      } else {
+        delete nextSharedSettings.notificationSettings;
+      }
+    }
+    if ('confirmSingleEpisodeDownload' in nextSharedSettings) {
+      nextSharedSettings.confirmSingleEpisodeDownload = normalizeConfirmSingleEpisodeDownload(
+        nextSharedSettings.confirmSingleEpisodeDownload
+      );
     }
     sanitized.sharedSettings = nextSharedSettings;
   }
@@ -1451,24 +1548,10 @@ class SyncManagerClass {
       }
 
       AppStorage.setObject(StorageKeys.SEARCH_HISTORY, mergedState.searchHistory.slice(0, 50));
-      let appliedRemoteMalSettings = false;
-      if (mergedState.sharedSettings && Object.keys(mergedState.sharedSettings).length > 0) {
-        const { malSettings: mergedMalSettings, ...appSharedSettings } = mergedState.sharedSettings;
-        if (Object.keys(appSharedSettings).length > 0) {
-          AppStorage.saveSettings(appSharedSettings, true);
-        }
-        if (
-          mergedMalSettings &&
-          typeof mergedMalSettings === 'object' &&
-          !Array.isArray(mergedMalSettings)
-        ) {
-          saveMalSettings(mergedMalSettings, profileId, true);
-          appliedRemoteMalSettings = true;
-        }
-      }
-      if (!appliedRemoteMalSettings) {
-        notifyMalSettingsListeners(getMalSettings(profileId));
-      }
+      applyMergedSharedSettings(mergedState.sharedSettings, {
+        scopeId: profileId,
+        notifyMalIfMissing: true,
+      });
       if (serverSupportsMalAuth) {
         applyRemoteMalAuthRecordForScope(profileId, mergedState.malAuth ?? null, { notify: false });
       }
@@ -2101,6 +2184,9 @@ class SyncManagerClass {
         historyRetentionDays: settings.historyRetentionDays,
         searchHistoryRetentionDays: settings.searchHistoryRetentionDays,
         playerTapDelayMs: settings.playerTapDelayMs,
+        themeSettings: AppStorage.getThemeSettingsSnapshot(),
+        notificationSettings: readNotificationSettings(),
+        confirmSingleEpisodeDownload: DownloadService.getSettings().confirmSingleEpisodeDownload,
       };
       if (activeScopeId !== 'local') {
         sharedSettings.malSettings = getMalSettings(activeScopeId);
@@ -2153,20 +2239,9 @@ class SyncManagerClass {
 
       AppStorage.setObject(StorageKeys.SEARCH_HISTORY, mergedState.searchHistory.slice(0, 50));
 
-      if (mergedState.sharedSettings) {
-        const { malSettings: mergedMalSettings, ...appSharedSettings } = mergedState.sharedSettings;
-        if (Object.keys(appSharedSettings).length > 0) {
-          AppStorage.saveSettings(appSharedSettings, true);
-        }
-        if (
-          activeScopeId !== 'local' &&
-          mergedMalSettings &&
-          typeof mergedMalSettings === 'object' &&
-          !Array.isArray(mergedMalSettings)
-        ) {
-          saveMalSettings(mergedMalSettings, activeScopeId, true);
-        }
-      }
+      applyMergedSharedSettings(mergedState.sharedSettings, {
+        scopeId: activeScopeId,
+      });
       if (serverSupportsMalAuth && activeScopeId !== 'local') {
         const malAuthChanged = applyRemoteMalAuthRecordForScope(
           activeScopeId,
