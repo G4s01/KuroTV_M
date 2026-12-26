@@ -40,8 +40,8 @@ KuroTV_M/
 │   ├── icons/                   # Icone SVG (temi, youtube, myanimelist, anilist)
 │   └── images/                  # Icone app Android, Splash screen e banner
 ├── modules/                     # Moduli Expo locali nativi (autolinked)
-│   └── kuro-device-controls/    # Modulo Android Kotlin per volume sistema (STREAM_MUSIC), luminosità finestra e verifica/impostazioni risparmio energetico
-├── plugins/                     # Expo Config Plugins nativi (withAndroidBackPress per gesture tablet & onNewIntent; withMalCustomTabs per Chrome Custom Tabs Android 11+)
+│   └── kuro-device-controls/    # Modulo Android Kotlin per volume (STREAM_MUSIC), luminosità finestra, risparmio energetico, getSupportedAbis() e computeFileSha256() streaming
+├── plugins/                     # Expo Config Plugins nativi (withAndroidBackPress per gesture/onNewIntent/try-finally; withMalCustomTabs per Chrome Custom Tabs; withNetworkSecurityConfig per cleartext allowlist)
 ├── src/                         # Moduli core dell'applicazione
 │   ├── components/              # Componenti UI riutilizzabili (FlashList items, Modali touch-native)
 │   │   ├── anime/               # Moduli dettaglio anime (Backdrop, Synopsis, AnimeInfoTable, Controls, anime.styles)
@@ -75,7 +75,7 @@ KuroTV_M/
 │   └── types/                   # Definizioni TypeScript condivise
 ├── workers/                     # Cloudflare Worker unificato per OTA
 ├── scripts/                     # Tooling DevOps, release pipeline & patch native (apply-patches, build-release, backup-secrets)
-└── tests/                       # Suite di verifica qualità (core-verification a 39 stadi + Extra, mal-verification per MAL & KuroSync malAuth)
+└── tests/                       # 10 suite automatizzate (tests/core/01..05, tests/mal/01..04, themes, sync-settings, notifications, comments, r2, updater-hardening, download-hardening, phase5-resilience)
 ```
 
 ---
@@ -428,7 +428,7 @@ Kuro Mobile integra un'architettura completa di sincronizzazione self-hosted mul
 - **`sync-manager.ts` (`SyncManager`)**: Orchestratore singleton dello stato di sincronizzazione:
   - **Persistenza Indistruttibile con Self-Healing**: Metodo centralizzato `persistServerUrl` che scrive simultaneamente su `SYNC_SERVER_URL`, sulla chiave di backup persistente MMKV `sync.server_url_backup`, sulla cache volatile `lastKnownServerUrl` e sull'istanza `client`. Catena di fallback a 4 livelli in `ensureClientConfigured()` e vincolo di `isConnected()` a token + serverUrl validi.
   - Gestione credenziali e token su MMKV (`SYNC_DEVICE_TOKEN`, `SYNC_DEVICE_ID`, `SYNC_SERVER_URL`, `SYNC_PROFILE_ID`, `SYNC_PROFILE_NAME`, `SYNC_LAST_TIMESTAMP`).
-  - Parsing universale dei deep-link e QR code tramite `parseKuroSyncDeepLink()`: supporta schemi `kurosync://`, link HTTPS della web console, percorsi `/connect` e `/pair`, parametri alternativi (`endpoint=`, `server=`, `serverUrl=`, `baseUrl=`), e payload JSON grezzi.
+  - Parsing rigoroso dei deep-link e QR code tramite `parseKuroSyncDeepLink()`: supporta schemi `kurosync://`/`kurotv://`, percorsi `/connect` e `/pair` e payload JSON validando schema `http:`/`https:` e `pickFirstNonEmptyString`, evitando falsi match su URL terzi.
   - Gestione errori QR con rilevamento HTTP 410 Gone / 404 e messaggio chiaro tramite `ConfirmModal`.
 
 ### 2. Strategia di Efficienza per Cloudflare Free-Tier
@@ -547,7 +547,9 @@ Per garantire un'esperienza utente affidabile anche in presenza di disconnession
   - **Nel selettore profili (`SyncProfileModal.tsx`)**: Mostra lo stato di connessione e il conteggio dei tentativi in corso.
 
 ### 2. Disconnessione Selettiva (Isolamento Errori di Autenticazione `isSyncAuthError`)
-- Per preservare la piena fruibilità dell'app in mobilità (metropolitana, aereo, assenza di campo), la disconnessione forzata (`await this.disconnect()`) **avviene esclusivamente a fronte di errori HTTP 401 Unauthorized o 403 Forbidden** (sessione scaduta o token revocato dal server).
+- Per preservare la piena fruibilità dell'app in mobilità (metropolitana, aereo, assenza di campo), la disconnessione forzata (`await this.disconnect()`) **avviene esclusivamente a fronte di errori HTTP `401 Unauthorized` JSON certi del server KuroTV_S** (`isSyncAuthError`, con match `/\b401\b/` per evitare falsi positivi).
+- Blocchi Cloudflare, reverse proxy, risposte HTML o HTTP `403 Forbidden` (`isSyncProxyBlockError`) vengono esposti come stato `proxy_blocked` **senza mai revocare le credenziali locali** (con opzione di pausa sync).
+- In `SyncManager`, un token generazionale `syncGeneration` serializza `performFullSync`, `pushPending`, `pullDelta`, `switchProfile` e `disconnect`: `disconnect()` pulisce subito MMKV e lo stato playback/pull prima di revocare la sessione tramite client usa-e-getta; `switchProfile()` **blocca lo switch** preservando le mutazioni offline se il push pre-switch fallisce ed esegue rollback client-side (`switchProfile(oldProfileId)`) se `pullDelta(0)` fallisce; `performFullSyncWithRetries` preserva `options?.manual` sui retry.
 - In presenza di mancata connessione a Internet, timeout di rete o errori temporanei 500 del server Cloudflare:
   - Le credenziali, i token locali e l'endpoint salvati in MMKV **vengono rigorosamente preservati**;
   - L'applicazione rimane utilizzabile offline e notifica semplicemente l'impossibilità momentanea di sincronizzare;
@@ -560,7 +562,7 @@ Per garantire un'esperienza utente affidabile anche in presenza di disconnession
 L'applicazione adotta una serie di presidi architetturali per proteggere l'utente e il dispositivo:
 
 1. **Protezione CSRF Deep-Link, `+native-intent.tsx` & `MainActivity.onNewIntent`**:
-   - [`app/+native-intent.tsx`](../app/+native-intent.tsx) (`resolveSystemDeepLinkPath` in [`src/services/sync/deep-link.ts`](../src/services/sync/deep-link.ts)) intercetta tutti gli schemi d'azione (`kurosync://connect`, `kurosync://pair`, `kurotv://sync`, `kurotv://connect`, `kurotv://pair`) prima della risoluzione delle rotte Expo Router, evitando la schermata `Unmatched Route` (reindirizzando a `/` al cold start e restituendo `null` al warm start per preservare la vista attiva), traduce i link web AnimeWorld (`https://www.animeworld.<tld>/play/<slug>(/<episodeToken>)`, acquisiti via `ACTION_VIEW` o `ACTION_SEND` `text/plain` configurati in `app.json`) in modo domain-agnostic verso `/anime/<slug>` (con `?autoPlayEpisode=<token>` risolto da `findEpisodeByDeepLinkToken` per aprire direttamente il player mantenendo la scheda anime nello stack) e normalizza le rotte di navigazione (`kurotv://anime/<id>`, `kurotv://downloads`, `kurotv://settings/*`). Eventuali URL HTTP/HTTPS esterni non supportati ripiegano su `/` o `null`.
+   - [`app/+native-intent.tsx`](../app/+native-intent.tsx) (`resolveSystemDeepLinkPath` in [`src/services/sync/deep-link.ts`](../src/services/sync/deep-link.ts)) intercetta tutti gli schemi d'azione (`kurosync://connect`, `kurosync://pair`, `kurotv://sync`, `kurotv://connect`, `kurotv://pair`) prima della risoluzione delle rotte Expo Router, evitando la schermata `Unmatched Route` (reindirizzando a `/` al cold start e restituendo `null` al warm start per preservare la vista attiva), traduce i link web AnimeWorld (`https://www.animeworld.<tld>/play/<slug>(/<episodeToken>)` e `/anime/<slug>`, configurati in `app.json` via `ACTION_VIEW` o `ACTION_SEND` `text/plain`) in modo domain-agnostic verso `/anime/<slug>` (con `?autoPlayEpisode=<token>` risolto da `findEpisodeByDeepLinkToken` per aprire direttamente il player mantenendo la scheda anime nello stack) e normalizza le rotte di navigazione (`kurotv://anime/<id>`, `kurotv://downloads`, `kurotv://settings/*`). Eventuali URL HTTP/HTTPS esterni non supportati ripiegano su `/` o `null`.
    - [`DefaultLinksSettingsCard`](../src/components/settings/DefaultLinksSettingsCard.tsx) in [`app/settings/source.tsx`](../app/settings/source.tsx) espone una scorciatoia diretta verso `android.settings.APP_OPEN_BY_DEFAULT_SETTINGS` (con fallback su `APPLICATION_DETAILS_SETTINGS` / `Linking.openSettings()`) per abilitare i domini AnimeWorld non verificati su Android 12+.
    - [`app/+not-found.tsx`](../app/+not-found.tsx) fornisce una vista fallback OLED coerente all'interno di `RootLayout` per qualsiasi path non valido, evitando l'uscita verso `RootUnmatched` esterno al `ThemeProvider`.
    - `MainActivity.kt` (tramite [`plugins/withAndroidBackPress.js`](../plugins/withAndroidBackPress.js) e [`scripts/patches/MainActivity.kt`](../scripts/patches/MainActivity.kt)) normalizza gli intent condivisi `ACTION_SEND` (`text/plain` con `EXTRA_TEXT`) in `ACTION_VIEW` tramite `normalizeIncomingShareIntent(intent)` sia in `onCreate` che in `onNewIntent`, ed esegue `setIntent(intent)` in `override fun onNewIntent(intent: Intent)` su `singleTask`, garantendo la disponibilità dell'intent in `Linking.getInitialURL()` anche durante l'avvio precoce.
@@ -569,9 +571,10 @@ L'applicazione adotta una serie di presidi architetturali per proteggere l'utent
 2. **Hardening Permessi & Backup Android**:
    - Permessi speciali invasivi azzerati: rimosso `android.permission.SYSTEM_ALERT_WINDOW` da `app.json`.
    - `android:allowBackup="false"` in `app.json` per scongiurare l'estrazione non autorizzata dei token di autenticazione e dello storage MMKV tramite `adb backup`.
-3. **Verifica Integrità Checksum SHA-256 (Hermes-Safe)**:
-   - `UpdaterService.verifyApkChecksum` calcola l'hash crittografico SHA-256 degli APK scaricati confrontandolo con il manifest OTA, cancellando immediatamente file corrotti o parziali.
+3. **Verifica Integrità Checksum SHA-256 Fail-Closed & URL Policy OTA**:
+   - `UpdaterService.verifyApkChecksum` delega il calcolo SHA-256 streaming a `KuroDeviceControls.computeFileSha256(uri)` (fail-closed su errore/assenza verifier, zero caricamento Base64 in RAM), eliminando immediatamente file corrotti o parziali. In produzione sono ammessi solo URL `https://` (`http://` solo in `__DEV__`, `file://` sempre vietato) con token inviati esclusivamente via header HTTP.
 4. **Sanitizzazione Nomi File Anti-Path-Traversal**:
    - `DownloadService.sanitizeFileName` elimina e neutralizza sequenze di punti iniziali o arbitrarie (`..`), garantendo che i file scaricati risiedano sempre all'interno della cartella sandbox assegnata.
-5. **Config Plugin Expo `plugins/withAndroidBackPress.js`**:
-   - Inietta in modo deterministico e idempotente il bridge `OnBackPressedCallback`, la normalizzazione `ACTION_SEND` (`normalizeIncomingShareIntent`) e `onNewIntent` in `MainActivity.kt` durante `expo prebuild`, garantendo che le gesture indietro e i link condivisi su tablet e smartphone Android rimangano intatti anche su macchine di build pulite o in CI/CD.
+5. **Config Plugin Expo `plugins/withAndroidBackPress.js` & `plugins/withNetworkSecurityConfig.js`**:
+   - `withAndroidBackPress.js` inietta in modo deterministico e idempotente (con scanner brace-depth e `try/finally` in `handleOnBackPressed`) il bridge `OnBackPressedCallback`, la normalizzazione `ACTION_SEND` (`normalizeIncomingShareIntent`) e `onNewIntent` in `MainActivity.kt` durante `expo prebuild`.
+   - `withNetworkSecurityConfig.js` genera `network_security_config.xml` con `<base-config cleartextTrafficPermitted="false">` e allowlist cleartext limitata a `localhost`, `127.0.0.1`, `10.0.2.2` e `.local` (Android `<domain>` non supporta range CIDR come `192.168.0.0/16`: gli IP LAN arbitrari in release richiedono `https://`).

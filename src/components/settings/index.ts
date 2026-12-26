@@ -13,6 +13,7 @@ export * from './SourceSettingsCard';
 export * from './DefaultLinksSettingsCard';
 export * from './DownloadSettingsCard';
 export * from './BatterySettingsCard';
+export * from './OtaProgressBar';
 export * from './NotificationIntervalSlider';
 export * from './NotificationToggleRow';
 export * from './notifications.styles';

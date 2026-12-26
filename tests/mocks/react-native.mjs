@@ -83,6 +83,16 @@ export const PanResponder = {
 export const FlatList = ({ children }) => children;
 export const SectionList = ({ children }) => children;
 
+export const Easing = {
+  linear: (t) => t,
+  ease: (t) => t,
+  quad: (t) => t * t,
+  cubic: (t) => t * t * t,
+  in: (fn) => fn,
+  out: (fn) => fn,
+  inOut: (fn) => fn,
+};
+
 const createAnimatedComponent = (comp) => comp;
 export const Animated = {
   View: createAnimatedComponent(View),
@@ -92,6 +102,9 @@ export const Animated = {
     this.value = val;
     this.setValue = (v) => {
       this.value = v;
+    };
+    this.stopAnimation = (cb) => {
+      if (cb) cb(this.value);
     };
     this.interpolate = () => this;
   },
@@ -160,4 +173,5 @@ export default {
   SectionList,
   PanResponder,
   Animated,
+  Easing,
 };

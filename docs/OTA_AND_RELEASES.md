@@ -55,13 +55,13 @@ Il servizio [`UpdaterService`](../src/services/updater/updater-service.ts) gesti
 1. **Verifica Versione (SemVer)**:
    - Confronta la versione installata (`Constants.expoConfig?.version`) con `manifest.version`.
    - Se `manifest.versionCode > currentVersionCode` o la versione SemVer è più recente, attiva la notifica di aggiornamento.
-2. **Download in Background con Progresso**:
-   - Scarica l'APK nella cache locale tramite `expo-file-system`.
+2. **Download in Background con Progresso & Hardening**:
+   - Scarica l'APK nella cache locale tramite `expo-file-system` con mutex anti-concorrenza e flag `isCancelRequested` valutati prima di `deleteAsync`, sanitizzazione filename anti-path-traversal (`version`, `versionCode`, `abi`), validazione `versionCode` stretto (`Number.isFinite` / `/^\d+$/`) e verifica `Number.isFinite(result.status)` in `200..299` (rimuovendo il file parziale su errore, cancel o status invalido).
+   - **URL Policy & Auth Header-Only**: in produzione sono ammessi solo URL `https://` (`http://` consentito solo in `__DEV__`, `file://` sempre vietato); il token OTA viene inviato **esclusivamente** tramite header `Authorization: Bearer` e `X-OTA-Token` (strippando eventuali `?token=` dalle URL tramite `stripTokenQueryParams()`).
    - Emette callback continui con percentuale, byte scritti e byte totali per aggiornare la barra di progresso in tempo reale.
-3. **Verifica Integrità Checksum SHA-256 (Hermes-Safe)**:
-   - Prima dell'installazione, `verifyApkChecksum` calcola l'hash crittografico SHA-256 dell'APK scaricato confrontandolo con quello specificato nel manifest OTA.
-   - Adotta un decodificatore Base64 a `Uint8Array` autonomo e sicuro per il motore Hermes (privo di dipendenze volatili da `atob`).
-   - In caso di effettivo mismatch (file corrotto o parziale), l'APK viene immediatamente cancellato dal disco per scongiurare installazioni fallite o pacchetti manomessi.
+3. **Verifica Integrità Checksum SHA-256 Fail-Closed (Streaming Kotlin)**:
+   - Prima dell'installazione, `verifyApkChecksum` delega il calcolo crittografico SHA-256 streaming a `KuroDeviceControls.computeFileSha256(uri)` in `modules/kuro-device-controls` (zero caricamento Base64 in RAM / zero OOM, con controllo post-decode `%00`/empty path e cancellazione coroutine).
+   - Comportamento **fail-closed**: se la verifica fallisce, l'hash ha formato non valido o il verifier nativo non è disponibile, `verifyApkChecksum` restituisce `false` e l'APK viene cancellato immediatamente dal disco. Anche la detection ABI usa `KuroDeviceControls.getSupportedAbis()` con fallback su `Platform.constants`.
 4. **Installazione Automatica con Intent Android**:
    - Superata la verifica, invoca l'Intent nativo `android.intent.action.VIEW` con mime-type `application/vnd.android.package-archive` e flag `FLAG_GRANT_READ_URI_PERMISSION` tramite `expo-intent-launcher`.
 
@@ -90,7 +90,7 @@ Lo script automatico di rilascio è ottimizzato specificamente per smartphone An
    - `sha256` dell'APK
    - `releaseNotes`
 7. **Upload su R2**: Carica **esclusivamente 2 file in sovrascrittura**: `mobile/manifest.json` e `mobile/latest.apk` sul bucket R2 privato sotto il percorso `mobile/`, azzerando qualsiasi consumo superfluo di spazio. Nessun file legacy o versionato viene accumulato su R2. La pulizia automatica (`scripts/clean-r2-old-versions.mjs`) tutela esplicitamente tutte le chiavi canoniche in `PROTECTED_KEYS` (root, `tv/`, `mobile/`, `desktop/`), verificata in `tests/r2-cleanup-verification.test.ts`.
-8. **Release GitHub**: Crea contestualmente il tag e la Release su GitHub con le note di rilascio e carica l'APK standalone versionato `arm64-v8a`.
+8. **Release GitHub**: Crea contestualmente il tag e la Release su GitHub tramite `scripts/upload-github-release.mjs` (`execFileSync` senza interpolazione shell, flag `-R repo`, limite redirect con blocco downgrade `https→http` e strip `Authorization` cross-origin, `extractApkAbi` ABI-aware) e carica l'APK standalone versionato `arm64-v8a`.
 
 ---
 
@@ -98,5 +98,5 @@ Lo script automatico di rilascio è ottimizzato specificamente per smartphone An
 
 Per prevenire perdite accidentali di chiavi di firma senza committarle nel repository Git:
 - Lo script raccoglie `.env.local`, i file keystore e le credenziali in un archivio tar.
-- Cifra l'archivio usando **OpenSSL con algoritmo AES-256-CBC** e PBKDF2 (100.000 iterazioni).
+- Cifra l'archivio usando **OpenSSL con algoritmo AES-256-CBC** e PBKDF2 (100.000 iterazioni), passando passphrase e password keystore tramite variabili d'ambiente (`-pass env:BACKUP_PASSPHRASE`, `-storepass:env KEYSTORE_STORE_PASS`) così da non esporle in `/proc/<pid>/cmdline` / `ps`. (Il formato `aes-256-cbc` è mantenuto per retrocompatibilità con gli archivi esistenti; un eventuale futuro formato v2 potrà migrare a AEAD.)
 - Carica il bundle cifrato (`.enc`) nel percorso isolato **`mobile/secure-backups/`** del bucket R2, completamente separato dal backup della versione Android TV (`secure-backups/`).

@@ -16,7 +16,6 @@ import { useResponsiveLayout } from '@/hooks';
 import {
   UpdaterService,
   UpdateStore,
-  formatBytes,
   getDeviceSupportedAbis,
   type UpdateCheckResult,
   type DownloadProgress,
@@ -26,6 +25,7 @@ import { CURRENT_CHANGELOG, formatChangelog } from '@/constants/changelog';
 import {
   SettingsHeader,
   BatterySettingsCard,
+  OtaProgressBar,
   settingsStyles as styles,
 } from '@/components/settings';
 
@@ -36,6 +36,8 @@ export default function AboutSettingsScreen() {
   const params = useLocalSearchParams<{ scrollTo?: string; autoDownload?: string }>();
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const shouldScrollToUpdateRef = useRef(false);
+  const lastProgressEmitTimeRef = useRef(0);
+  const lastProgressPercentRef = useRef(-1);
   const { theme } = useTheme();
   const { isTablet } = useResponsiveLayout();
   const primaryContrast = getContrastTextColor(theme.colors.primary);
@@ -67,6 +69,22 @@ export default function AboutSettingsScreen() {
   // Changelog active view tab: 'new' | 'current'
   const [changelogTab, setChangelogTab] = useState<'new' | 'current'>('current');
 
+  const scrollToUpdateSection = useCallback(() => {
+    shouldScrollToUpdateRef.current = true;
+    setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 100);
+    setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 300);
+    setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 600);
+    setTimeout(() => {
+      shouldScrollToUpdateRef.current = false;
+    }, 1500);
+  }, []);
+
   const handleStartDownloadUpdate = useCallback(async (manifestOverride?: any) => {
     // Only accept manifestOverride if it is a valid UpdateManifest object (guards against Pressable event objects)
     const isManifest = (m: any): boolean =>
@@ -90,15 +108,35 @@ export default function AboutSettingsScreen() {
       return;
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    lastProgressEmitTimeRef.current = 0;
+    lastProgressPercentRef.current = -1;
     setUpdateStatus('downloading');
     setDownloadProgress(null);
     setUpdateError(null);
+    scrollToUpdateSection();
 
     try {
       const apkUri = await UpdaterService.downloadApk(
         targetManifest,
         (progress: DownloadProgress) => {
-          setDownloadProgress(progress);
+          const now = Date.now();
+          const isDeterminate = progress.totalBytesExpectedToWrite > 0;
+          const pctChanged = isDeterminate && progress.percentage !== lastProgressPercentRef.current;
+          const isComplete = isDeterminate && progress.percentage >= 100;
+          const intervalElapsed = now - lastProgressEmitTimeRef.current >= 120;
+
+          if (
+            lastProgressEmitTimeRef.current === 0 ||
+            isComplete ||
+            pctChanged ||
+            intervalElapsed
+          ) {
+            lastProgressEmitTimeRef.current = now;
+            if (isDeterminate) {
+              lastProgressPercentRef.current = progress.percentage;
+            }
+            setDownloadProgress(progress);
+          }
         }
       );
 
@@ -106,28 +144,13 @@ export default function AboutSettingsScreen() {
       setDownloadedApkUri(apkUri);
       setUpdateStatus('downloaded');
       UpdateStore.clearUpdate();
+      scrollToUpdateSection();
     } catch (err: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       setUpdateStatus('error');
       setUpdateError((err?.message || 'DOWNLOAD INTERROTTO').toUpperCase());
     }
-  }, [updateResult]);
-
-  const scrollToUpdateSection = useCallback(() => {
-    shouldScrollToUpdateRef.current = true;
-    setTimeout(() => {
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 100);
-    setTimeout(() => {
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 300);
-    setTimeout(() => {
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 600);
-    setTimeout(() => {
-      shouldScrollToUpdateRef.current = false;
-    }, 1500);
-  }, []);
+  }, [updateResult, scrollToUpdateSection]);
 
   // Handle auto-download from startup modal or pending update synchronization
   useFocusEffect(
@@ -221,6 +244,7 @@ export default function AboutSettingsScreen() {
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
+          { paddingBottom: Math.max(40, insets.bottom + 24) },
           isTablet && { maxWidth: 840, width: '100%', alignSelf: 'center' },
         ]}
         showsVerticalScrollIndicator={false}
@@ -255,7 +279,7 @@ export default function AboutSettingsScreen() {
               V{currentVersion} (BUILD {currentVersionCode})
             </Text>
           </View>
-          <View style={[styles.infoRow, { borderBottomColor: theme.colors.border }]}>
+          <View style={[styles.infoRow, styles.infoRowLast]}>
             <Text style={[styles.infoLabel, { color: theme.colors.textMuted }]}>ARCHITETTURA</Text>
             <Text style={[styles.infoValue, { color: theme.colors.text }]}>{currentAbi}</Text>
           </View>
@@ -335,9 +359,9 @@ export default function AboutSettingsScreen() {
           {/* SEZIONE AGGIORNAMENTO IN-APP INTEGRATO (ZERO ALERT.ALERT) */}
           <View style={styles.updateContainer}>
             {updateStatus === 'checking' ? (
-              <View style={[styles.inlineStatusBox, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
+              <View style={[styles.inlineStatusBox, styles.inlineStatusRow, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
                 <ActivityIndicator size="small" color={theme.colors.primary} />
-                <Text style={[styles.inlineStatusText, { color: theme.colors.text }]}>
+                <Text style={[styles.inlineStatusText, { color: theme.colors.text, flex: 1 }]}>
                   VERIFICA AGGIORNAMENTI IN CORSO...
                 </Text>
               </View>
@@ -355,72 +379,79 @@ export default function AboutSettingsScreen() {
                     APP AGGIORNATA
                   </Text>
                 </View>
-                <Ionicons name="refresh" size={14} color={theme.colors.textMuted} />
+                <Ionicons name="refresh" size={16} color={theme.colors.textMuted} />
               </Pressable>
             ) : updateStatus === 'available' ? (
               <View style={[styles.updateAvailableBanner, { backgroundColor: theme.colors.card, borderColor: theme.colors.primary }]}>
                 <View style={styles.updateBadgeRow}>
-                  <Ionicons name="arrow-up-circle" size={20} color={theme.colors.primary} />
+                  <Ionicons name="arrow-up-circle" size={18} color={theme.colors.primary} />
                   <Text style={[styles.updateAvailableTitle, { color: theme.colors.text }]}>
-                    NUOVO AGGIORNAMENTO DISPONIBILE: V{updateResult?.manifest?.version} (BUILD {updateResult?.manifest?.versionCode})
+                    NUOVO AGGIORNAMENTO: V{updateResult?.manifest?.version} (BUILD {updateResult?.manifest?.versionCode})
                   </Text>
                 </View>
-                <Pressable
-                  style={[styles.actionBtn, { backgroundColor: theme.colors.primary }]}
-                  onPress={() => handleStartDownloadUpdate()}
-                >
-                  <Ionicons name="download-outline" size={18} color={primaryContrast} />
-                  <Text style={[styles.actionBtnText, { color: primaryContrast }]}>SCARICA E INSTALLA</Text>
-                </Pressable>
-              </View>
-            ) : updateStatus === 'downloading' ? (
-              <View style={[styles.downloadProgressWrapper, { backgroundColor: theme.colors.card, borderColor: theme.colors.border }]}>
-                <Text style={[styles.downloadProgressText, { color: theme.colors.text }]}>
-                  SCARICAMENTO APK: {downloadProgress?.percentage || 0}%
-                </Text>
-                <View style={styles.track}>
-                  <View
+                <View style={styles.updateActionsRow}>
+                  <Pressable
+                    style={[styles.actionBtn, styles.updatePrimaryActionBtn, { backgroundColor: theme.colors.primary }]}
+                    onPress={() => handleStartDownloadUpdate()}
+                    accessibilityRole="button"
+                    accessibilityLabel="SCARICA E INSTALLA AGGIORNAMENTO"
+                  >
+                    <Ionicons name="download-outline" size={18} color={primaryContrast} />
+                    <Text style={[styles.actionBtnText, { color: primaryContrast }]}>SCARICA E INSTALLA</Text>
+                  </Pressable>
+                  <Pressable
                     style={[
-                      styles.bar,
+                      styles.updateIconActionBtn,
                       {
-                        width: `${downloadProgress?.percentage || 0}%`,
-                        backgroundColor: theme.colors.primary,
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
                       },
                     ]}
-                  />
+                    onPress={handleCheckUpdates}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="VERIFICA NUOVAMENTE AGGIORNAMENTI"
+                  >
+                    <Ionicons name="refresh" size={18} color={theme.colors.textSecondary} />
+                  </Pressable>
                 </View>
-                {downloadProgress && (
-                  <Text style={[styles.bytesText, { color: theme.colors.textMuted }]}>
-                    {formatBytes(downloadProgress.totalBytesWritten)} /{' '}
-                    {formatBytes(downloadProgress.totalBytesExpectedToWrite)}
-                  </Text>
-                )}
               </View>
+            ) : updateStatus === 'downloading' ? (
+              <OtaProgressBar progress={downloadProgress} />
             ) : updateStatus === 'downloaded' ? (
               <View style={[styles.inlineStatusBox, { backgroundColor: `${theme.colors.success}18`, borderColor: theme.colors.success }]}>
                 <View style={styles.inlineStatusRow}>
-                  <Ionicons name="checkmark-done-circle" size={20} color={theme.colors.success} />
+                  <Ionicons name="checkmark-done-circle" size={18} color={theme.colors.success} />
                   <Text style={[styles.inlineStatusText, { color: theme.colors.success, flex: 1, fontWeight: '800' }]}>
-                    APK SCARICATO CON SUCCESSO!
+                    APK PRONTO PER L&apos;INSTALLAZIONE
                   </Text>
                 </View>
-                <Pressable
-                  style={[styles.actionBtn, { backgroundColor: theme.colors.primary, marginTop: 8 }]}
-                  onPress={handleInstallApk}
-                >
-                  <Ionicons name="flash" size={18} color={primaryContrast} />
-                  <Text style={[styles.actionBtnText, { color: primaryContrast }]}>INSTALLA ORA</Text>
-                </Pressable>
-                <Pressable
-                  style={[styles.smallActionBtn, { borderColor: theme.colors.border, marginTop: 6 }]}
-                  onPress={handleCheckUpdates}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  accessibilityRole="button"
-                  accessibilityLabel="VERIFICA NUOVAMENTE AGGIORNAMENTI"
-                >
-                  <Ionicons name="refresh" size={13} color={theme.colors.textMuted} />
-                  <Text style={[styles.smallActionBtnText, { color: theme.colors.textMuted }]}>VERIFICA NUOVAMENTE</Text>
-                </Pressable>
+                <View style={styles.updateActionsRow}>
+                  <Pressable
+                    style={[styles.actionBtn, styles.updatePrimaryActionBtn, { backgroundColor: theme.colors.primary }]}
+                    onPress={handleInstallApk}
+                    accessibilityRole="button"
+                    accessibilityLabel="INSTALLA AGGIORNAMENTO ORA"
+                  >
+                    <Ionicons name="flash" size={18} color={primaryContrast} />
+                    <Text style={[styles.actionBtnText, { color: primaryContrast }]}>INSTALLA ORA</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.updateIconActionBtn,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                      },
+                    ]}
+                    onPress={handleCheckUpdates}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="VERIFICA NUOVAMENTE AGGIORNAMENTI"
+                  >
+                    <Ionicons name="refresh" size={18} color={theme.colors.textSecondary} />
+                  </Pressable>
+                </View>
               </View>
             ) : updateStatus === 'error' ? (
               <View style={[styles.inlineStatusBox, { backgroundColor: `${theme.colors.error || oledTheme.colors.error}18`, borderColor: theme.colors.error || oledTheme.colors.error }]}>
@@ -430,21 +461,33 @@ export default function AboutSettingsScreen() {
                     {updateError || 'ERRORE DURANTE LA VERIFICA DEGLI AGGIORNAMENTI'}
                   </Text>
                 </View>
-                <Pressable
-                  style={[styles.smallActionBtn, { borderColor: theme.colors.error || oledTheme.colors.error, marginTop: 6 }]}
-                  onPress={handleCheckUpdates}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  accessibilityRole="button"
-                  accessibilityLabel="RIPROVA VERIFICA AGGIORNAMENTI"
-                >
-                  <Ionicons name="refresh" size={13} color={theme.colors.error || oledTheme.colors.error} />
-                  <Text style={[styles.smallActionBtnText, { color: theme.colors.error || oledTheme.colors.error }]}>RIPROVA</Text>
-                </Pressable>
+                <View style={styles.updateActionsRow}>
+                  <Pressable
+                    style={[
+                      styles.actionBtn,
+                      styles.updatePrimaryActionBtn,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderWidth: 1,
+                        borderColor: theme.colors.error || oledTheme.colors.error,
+                      },
+                    ]}
+                    onPress={handleCheckUpdates}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="RIPROVA VERIFICA AGGIORNAMENTI"
+                  >
+                    <Ionicons name="refresh" size={16} color={theme.colors.error || oledTheme.colors.error} />
+                    <Text style={[styles.smallActionBtnText, { color: theme.colors.error || oledTheme.colors.error }]}>RIPROVA</Text>
+                  </Pressable>
+                </View>
               </View>
             ) : (
               <Pressable
                 style={[styles.actionBtn, { backgroundColor: theme.colors.primary }]}
                 onPress={handleCheckUpdates}
+                accessibilityRole="button"
+                accessibilityLabel="VERIFICA AGGIORNAMENTI"
               >
                 <Ionicons name="cloud-download-outline" size={18} color={primaryContrast} />
                 <Text style={[styles.actionBtnText, { color: primaryContrast }]}>VERIFICA AGGIORNAMENTI</Text>

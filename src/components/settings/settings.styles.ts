@@ -279,9 +279,14 @@ export const settingsStyles = StyleSheet.create({
   infoRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingVertical: 10,
+    alignItems: 'center',
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: '#202020',
+  },
+  infoRowLast: {
+    borderBottomWidth: 0,
+    paddingBottom: 2,
   },
   infoLabel: {
     color: oledTheme.colors.textMuted,
@@ -296,7 +301,7 @@ export const settingsStyles = StyleSheet.create({
     fontFamily: 'monospace',
   },
   changelogCard: {
-    marginTop: 16,
+    marginTop: 12,
     padding: 12,
     borderRadius: oledTheme.radius.md,
     borderWidth: 1,
@@ -354,7 +359,7 @@ export const settingsStyles = StyleSheet.create({
   changelogContentBox: {
     borderRadius: oledTheme.radius.sm,
     borderWidth: 1,
-    maxHeight: 220,
+    maxHeight: 168,
   },
   changelogScrollContent: {
     padding: 10,
@@ -366,7 +371,26 @@ export const settingsStyles = StyleSheet.create({
     textTransform: 'uppercase',
   },
   updateContainer: {
-    marginTop: 16,
+    marginTop: 12,
+  },
+  updateActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  updatePrimaryActionBtn: {
+    flex: 1,
+    paddingHorizontal: 14,
+  },
+  updateIconActionBtn: {
+    width: 44,
+    height: 44,
+    minWidth: 44,
+    minHeight: 44,
+    borderRadius: oledTheme.radius.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   actionBtn: {
     flexDirection: 'row',

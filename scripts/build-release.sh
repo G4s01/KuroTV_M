@@ -96,10 +96,15 @@ check_cmd() {
 # ==============================================================================
 main() {
   SKIP_BUILD=0
+  AUTO_YES=0
   CLI_VERSION=""
   CLI_BUILD_NUMBER=""
   while [ $# -gt 0 ]; do
     case "$1" in
+      -y|--yes)
+        AUTO_YES=1
+        shift
+        ;;
       --skip-build|--no-build)
         SKIP_BUILD=1
         shift
@@ -128,6 +133,7 @@ main() {
         echo "Opzioni:"
         echo "  -v, --version <ver>         Specifica direttamente la nuova versione (es. 1.2.0)"
         echo "  -b, --build-number <num>    Specifica direttamente il numero di build (versionCode)"
+        echo "  -y, --yes                   Conferma automaticamente le opzioni con default 'Y' (upload GitHub e Cloudflare R2)"
         echo "  --skip-build                Salta la compilazione Gradle e riutilizza l'APK già presente in android/app/build/outputs/apk/release"
         echo "  -h, --help                  Mostra questa guida ed esce"
         echo ""
@@ -904,8 +910,12 @@ export function formatChangelog(entry: ChangelogEntry): string {
   VERSIONED_APK_NAME="kurotv-v${APP_JSON_VERSION}-${APP_JSON_VERSION_CODE}-arm64-v8a.apk"
 
   GH_CONFIRM="y"
-  read -rp "   Pubblicare su GitHub? [Y/n]: " GH_CONFIRM || true
-  GH_CONFIRM="${GH_CONFIRM:-y}"
+  if [ "${AUTO_YES}" -eq 1 ]; then
+    log "Pubblicazione su GitHub confermata automaticamente (-y)."
+  else
+    read -rp "   Pubblicare su GitHub? [Y/n]: " GH_CONFIRM || true
+    GH_CONFIRM="${GH_CONFIRM:-y}"
+  fi
 
   if [[ "${GH_CONFIRM}" =~ ^[Yy]$ ]]; then
     # Commit residui pre-push
@@ -981,8 +991,12 @@ export function formatChangelog(entry: ChangelogEntry): string {
   step "Cloudflare R2 OTA"
 
   R2_CONFIRM="y"
-  read -rp "   Caricare OTA su Cloudflare R2? [Y/n]: " R2_CONFIRM || true
-  R2_CONFIRM="${R2_CONFIRM:-y}"
+  if [ "${AUTO_YES}" -eq 1 ]; then
+    log "Upload OTA su Cloudflare R2 confermato automaticamente (-y)."
+  else
+    read -rp "   Caricare OTA su Cloudflare R2? [Y/n]: " R2_CONFIRM || true
+    R2_CONFIRM="${R2_CONFIRM:-y}"
+  fi
 
   if [[ "${R2_CONFIRM}" =~ ^[Yy]$ ]]; then
     if [ -n "${R2_PRIVATE_BUCKET_NAME:-}" ]; then

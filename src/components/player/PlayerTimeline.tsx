@@ -757,7 +757,7 @@ export const PlayerTimeline = React.memo<PlayerTimelineProps>(function PlayerTim
   return (
     <View
       style={styles.timelineWrapper}
-      hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+      hitSlop={{ top: 12, bottom: 6, left: 4, right: 4 }}
       onLayout={(e) => setTimelineWidth(e.nativeEvent.layout.width)}
       onStartShouldSetResponder={() => true}
       onMoveShouldSetResponder={() => true}
@@ -929,7 +929,7 @@ export const PlayerTimeline = React.memo<PlayerTimelineProps>(function PlayerTim
           style={[
             styles.scrubThumb,
             {
-              left: Math.max(0, Math.min(Math.max(0, timelineWidth - 14), scrubPosition.x - 7)),
+              left: Math.max(0, Math.min(Math.max(0, timelineWidth - 12), scrubPosition.x - 6)),
               backgroundColor: thumbColor,
             },
           ]}
@@ -979,8 +979,8 @@ export const PlayerTimeDisplay = React.memo<PlayerTimeDisplayProps>(function Pla
 
 const styles = StyleSheet.create({
   timelineWrapper: {
-    minHeight: 44,
-    paddingVertical: 14,
+    minHeight: 24,
+    paddingVertical: 6,
     width: '100%',
     position: 'relative',
     justifyContent: 'center',
@@ -1028,17 +1028,17 @@ const styles = StyleSheet.create({
   scrubThumb: {
     position: 'absolute',
     top: '50%',
-    marginTop: -7,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+    marginTop: -6,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
     borderWidth: 2,
     borderColor: '#FFFFFF',
     zIndex: 3,
   },
   previewBubble: {
     position: 'absolute',
-    bottom: 32,
+    bottom: 26,
     backgroundColor: 'rgba(10, 10, 10, 0.96)',
     borderRadius: 8,
     borderWidth: 1,

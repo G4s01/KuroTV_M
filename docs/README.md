@@ -30,8 +30,11 @@ Benvenuto nella documentazione tecnica ufficiale di **Kuro Mobile**, l'applicazi
 # Avvio ambiente di sviluppo con Metro bundler
 npm run start
 
-# Esecuzione completa di typecheck e tutte le 7 suite
+# Esecuzione completa di typecheck e tutte le 10 suite
 npm test
+
+# Controllo lint ESLint 9 flat config
+npm run lint
 
 # Suite dedicate singole
 npm run test:core
@@ -41,6 +44,9 @@ npm run test:notifications
 npm run test:comments
 npm run test:mal
 npm run test:r2
+npm run test:updater
+npm run test:downloads
+npm run test:phase5
 
 # Controllo tipi TypeScript
 npm run typecheck

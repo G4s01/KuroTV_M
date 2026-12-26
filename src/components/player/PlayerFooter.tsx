@@ -96,9 +96,9 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
       style={[
         styles.osdFooter,
         {
-          paddingBottom: Math.max(16, insets.bottom),
-          paddingLeft: Math.max(16, insets.left),
-          paddingRight: Math.max(16, insets.right),
+          paddingBottom: Math.max(8, insets.bottom),
+          paddingLeft: Math.max(14, insets.left),
+          paddingRight: Math.max(14, insets.right),
         },
       ]}
     >
@@ -129,11 +129,11 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
             <Pressable
               style={styles.fullscreenBtn}
               onPress={onOpenComments}
-              hitSlop={8}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
               accessibilityRole="button"
               accessibilityLabel="COMMENTI EPISODIO E ANIME"
             >
-              <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" />
+              <Ionicons name="chatbubble-outline" size={18} color="#FFFFFF" />
             </Pressable>
           )}
 
@@ -141,10 +141,10 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
             <Pressable
               style={styles.fullscreenBtn}
               onPress={onOpenEpisodes}
-              hitSlop={8}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
               accessibilityLabel="LISTA EPISODI"
             >
-              <Ionicons name="list-outline" size={22} color="#FFFFFF" />
+              <Ionicons name="list-outline" size={20} color="#FFFFFF" />
             </Pressable>
           )}
 
@@ -155,7 +155,7 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
             ]}
             onPress={onCycleSpeed}
             onLongPress={onOpenSpeedSheet}
-            hitSlop={8}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
             accessibilityLabel={`VELOCITÀ ${playbackSpeed}X. TOCCA PER CAMBIARE, TIENI PREMUTO PER OPZIONI`}
           >
             <Text style={[styles.speedBtnText, { color: textColor }]}>
@@ -166,7 +166,7 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
           <Pressable
             style={styles.fullscreenBtn}
             onPress={onToggleFullscreen}
-            hitSlop={8}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
             accessibilityLabel={
               isLandscape
                 ? 'PASSA A VISUALIZZAZIONE VERTICALE'
@@ -175,7 +175,7 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
           >
             <Ionicons
               name={isLandscape ? 'phone-portrait-outline' : 'phone-landscape-outline'}
-              size={22}
+              size={19}
               color="#FFFFFF"
             />
           </Pressable>
@@ -187,40 +187,40 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
 
 const styles = StyleSheet.create({
   osdFooter: {
-    paddingTop: 8,
+    paddingTop: 2,
   },
   footerControls: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 4,
+    marginTop: 0,
+    minHeight: 36,
   },
   footerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-  },
-  footerRightCompact: {
     gap: 8,
   },
+  footerRightCompact: {
+    gap: 6,
+  },
   speedBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
+    height: 32,
+    paddingHorizontal: 10,
     borderRadius: oledTheme.radius.full,
     borderWidth: 1,
-    minHeight: oledTheme.spacing.minTouchTarget,
     justifyContent: 'center',
     alignItems: 'center',
   },
   speedBtnText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: 'bold',
     fontFamily: oledTheme.typography.caption.fontFamily,
   },
   fullscreenBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: 'rgba(0, 0, 0, 0.55)',
     justifyContent: 'center',
     alignItems: 'center',

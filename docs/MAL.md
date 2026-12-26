@@ -116,7 +116,8 @@ app/
 └── player/
     └── [id].tsx                # Hook auto-sync completamento episodio (solo pureMalIdRef da detail.malId)
 tests/
-└── mal-verification.test.ts    # Suite completa MAL API v2, diff, threshold, isolamento profili & parità KuroSync _kurosync_ref
+├── mal-verification.test.ts    # Wrapper orchestratore per npm run test:mal
+└── mal/                        # 4 moduli dominio (01-oauth-and-client, 02-mapper-diff-and-autosync, 03-static-and-modes, 04-syncmanager-parity) + helpers.ts
 ```
 
 ---
@@ -140,8 +141,8 @@ tests/
 - Scambio codice → token in `application/x-www-form-urlencoded` (senza `client_secret`) e rimozione immediata di `MAL_OAUTH_PENDING` per idempotenza tra `openAuthSessionAsync` e `Linking`.
 - `saveSession()` emette `recordSyncMutation('malAuth', ...)` al login PKCE, al refresh token (`performTokenRefresh()`) e a `refreshProfile()`, garantendo che i dispositivi dello stesso profilo ricevano sempre il refresh token più recente tramite LWW (`updatedAt`).
 - **Policy errori su refresh (`shouldRevokeMalSessionOnRefreshError`)**:
-  - Errori offline / DNS / timeout / HTTP `5xx` **non** cancellano mai la sessione locale.
-  - Su HTTP `400`/`401` con `error: 'invalid_grant'`, la sessione locale viene revocata **senza** emettere un tombstone `'mal_auth'` distruttivo verso altri device (che potrebbero aver già ruotato il refresh token).
+  - Errori offline / DNS / timeout / HTTP `5xx` **e HTTP `403` privi di `invalid_grant`/`invalid_client`** **non** cancellano mai la sessione locale.
+  - Su HTTP `401` o `400` con `error: 'invalid_grant' | 'invalid_client'`, la sessione locale viene revocata **senza** emettere un tombstone `'mal_auth'` distruttivo verso altri device (che potrebbero aver già ruotato il refresh token).
   - Un tombstone `{ type: 'mal_auth', key: 'default', deletedAt }` viene emesso **esclusivamente** su `MalAuthService.logout()` esplicito confermato dall'utente con `ConfirmModal`.
 
 ### 3. Client REST & Mapper (`client.ts`, `mapper.ts`)
@@ -160,7 +161,7 @@ tests/
   3. Calcola `targetEpisodes = max(ep, cached?.watchedEpisodes || 0)` con clamp su `knownTotal` e valuta `qualifiesCompleted` (`knownTotal > 0 && targetEpisodes >= knownTotal && !isOngoing`).
   4. Se `autoSyncMode === 'completed_only'` e `targetStatus !== 'completed'` → `skipped_completed_only`.
   5. Se `watchingThresholdEnabled` è attivo, `targetStatus === 'watching'`, l'anime non è già in `watching` su MAL e `targetEpisodes < watchingThresholdEpisodes` → `below_watching_threshold`. (Se la serie è già `watching`, continua ad aggiornare normalmente; al raggiungimento della soglia viene aggiunta come `watching` con il conteggio completo `targetEpisodes` accumulato).
-  6. Errori di rete / `429` / `5xx` accodano l'update in `MAL_PENDING_UPDATES` per il flush automatico (`flushPendingUpdates()`) al rientro in primo piano o al refresh manuale.
+  6. Errori di rete / `429` / `5xx` accodano l'update in `MAL_PENDING_UPDATES` per il flush automatico (`flushPendingUpdates()`) al rientro in primo piano o al refresh manuale; `enqueueOrAutoSyncEpisode` inserisce `dedupKey` prima dell'`await` per impedire doppi PATCH concorrenti e `executeFlush` applica backoff HTTP `429` rispettando `Retry-After` (con guard numerico stretto in `parseRetryAfterMs` sui valori negativi).
 
 ---
 
@@ -176,7 +177,7 @@ tests/
    npm run typecheck
    npm run lint
    ```
-2. **Copertura verificata in `tests/mal-verification.test.ts`**:
+2. **Copertura verificata in `tests/mal-verification.test.ts` (`tests/mal/01..04-*.test.ts`)**:
    - PKCE `plain`, CSRF `state`, callback routing `+native-intent` / `resolveSystemDeepLinkPath`.
    - Client REST MAL (`num_episodes_watched`, paginazione, retry refresh su `401`, conservazione sessione su rete/`5xx`, revoca senza tombstone su `invalid_grant`).
    - Calcolo `watchedEpisodesCount` anti off-by-one, protezione highwater oltre 60gg, `completed_only`, soglia `watchingThresholdEpisodes` (`1–24`), serie ongoing e consolidamento multi-slug `SUB + ITA`.
