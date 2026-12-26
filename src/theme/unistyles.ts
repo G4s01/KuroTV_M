@@ -1,7 +1,8 @@
 import React from 'react';
 import { StyleSheet as RNStyleSheet, Platform } from 'react-native';
-import { getContrastTextColor, normalizeColorInput } from './colorUtils';
+import { getContrastTextColor, normalizeColorInput, normalizeHexColor } from './colorUtils';
 import {
+  DEFAULT_DARK_COLORS,
   DEFAULT_LIGHT_COLORS,
   DEFAULT_OLED_COLORS,
   MAX_CUSTOM_THEMES,
@@ -16,18 +17,17 @@ import {
   createCustomThemeEntry,
   getCustomThemePresetById,
   getUserCustomThemeById,
+  resolveTheme,
   sanitizeCustomThemeColors,
   sanitizeCustomThemeName,
   sanitizeCustomThemes,
-  type AppThemeFamily,
   type CustomThemeEntry,
   type CustomThemePreset,
   type ThemeColors,
+  type ThemeFamily,
   type ThemeMode,
   type ThemeTokenKey,
 } from './customPresets';
-
-export type ThemeFamily = AppThemeFamily;
 
 export const FONT_MONO = Platform.select({
   ios: 'Menlo',
@@ -432,7 +432,7 @@ StyleSheet.configure({
   themes: appThemes,
 });
 
-export const DEFAULT_DARK_COLORS: Readonly<ThemeColors> = DEFAULT_OLED_COLORS;
+export { DEFAULT_DARK_COLORS };
 
 export function applyThemeColors(
   themeName: 'oled' | 'light' | 'dark',
@@ -527,72 +527,7 @@ const TOKEN_ALPHA_MAP = new Map<ThemeTokenKey, boolean>(
   THEME_TOKEN_META.map((meta) => [meta.key, meta.allowAlpha])
 );
 
-export function normalizeHexColor(input?: string | null, fallback = '#3B82F6'): string {
-  if (!input || typeof input !== 'string') return fallback;
-  const trimmed = input.trim();
-  if (/^#[0-9A-Fa-f]{6}$/.test(trimmed)) return trimmed.toUpperCase();
-  if (/^[0-9A-Fa-f]{6}$/.test(trimmed)) return `#${trimmed.toUpperCase()}`;
-  return fallback;
-}
-
-export function resolveTheme(
-  family: ThemeFamily,
-  mode: ThemeMode,
-  customOverridesOrPrimary: string | Partial<ThemeColors> = '#3B82F6'
-): { family: ThemeFamily; mode: ThemeMode; colors: ThemeColors } {
-  const base = mode === 'light' ? DEFAULT_LIGHT_COLORS : DEFAULT_OLED_COLORS;
-
-  let override: Partial<ThemeColors> = {};
-  switch (family) {
-    case 'pikachu':
-      override = mode === 'light' ? PIKACHU_LIGHT_COLORS : PIKACHU_DARK_COLORS;
-      break;
-    case 'orchid':
-      override = mode === 'light' ? ORCHID_LIGHT_COLORS : ORCHID_DARK_COLORS;
-      break;
-    case 'rainbow':
-      override = mode === 'light' ? RAINBOW_LIGHT_COLORS : RAINBOW_DARK_COLORS;
-      break;
-    case 'custom': {
-      const defaultCustomPrimary = mode === 'light' ? '#2563EB' : '#3B82F6';
-      if (typeof customOverridesOrPrimary === 'string') {
-        const hex = normalizeHexColor(customOverridesOrPrimary, defaultCustomPrimary);
-        override = {
-          primary: hex,
-          primaryHover: hex,
-          accent: hex,
-          focusRing: hex,
-          borderActive: hex,
-        };
-      } else {
-        const sanitized = sanitizeCustomThemeColors(customOverridesOrPrimary);
-        const effectivePrimary = sanitized.primary ?? defaultCustomPrimary;
-        override = {
-          primary: effectivePrimary,
-          primaryHover: sanitized.primaryHover ?? effectivePrimary,
-          accent: sanitized.accent ?? effectivePrimary,
-          focusRing: sanitized.focusRing ?? effectivePrimary,
-          borderActive: sanitized.borderActive ?? effectivePrimary,
-          ...sanitized,
-        };
-      }
-      break;
-    }
-    case 'oled':
-    default:
-      override = {};
-      break;
-  }
-
-  return {
-    family,
-    mode,
-    colors: {
-      ...base,
-      ...override,
-    },
-  };
-}
+export { normalizeHexColor, resolveTheme };
 
 function resolvePresetOrUserTheme(
   family: ThemeFamily,

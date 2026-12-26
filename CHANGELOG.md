@@ -190,4 +190,4 @@ Minor Player Fixes
 
 ## [1.0.0] - 2026-12-26
 
-Pre-Major
+MAJOR: Common Code & Themes as KuroTV_C

@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
+    "@kurotv/common": "github:G4s01/KuroTV_C#main",
     "@shopify/flash-list": "2.3.2",
     "@tanstack/react-query": "^5.62.0",
     "axios": "^1.23.0",

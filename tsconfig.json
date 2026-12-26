@@ -18,6 +18,7 @@
   "exclude": [
     "node_modules",
     "workers/**/*",
-    "_KuroTV_S_ref/**/*"
+    "_KuroTV_S_ref/**/*",
+    "_KuroTV_C_ref/**/*"
   ]
 }

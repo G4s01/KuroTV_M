@@ -13,7 +13,9 @@ import {
   normalizeConfirmSingleEpisodeDownload,
   sanitizePushPayload,
   type LocalStorageState,
+  type NotificationSettings,
   type RemotePullResponse,
+  type ThemeSettings,
 } from '../src/services/sync';
 import {
   NotificationStore,
@@ -236,11 +238,13 @@ async function runTests() {
       }
     );
 
-    assert.equal(merged.state.sharedSettings.themeSettings.presetId, pendingTheme.id);
-    assert.equal(merged.state.sharedSettings.themeSettings.customThemes[0].id, pendingTheme.id);
-    assert.equal(merged.state.sharedSettings.notificationSettings.enabled, true);
-    assert.equal(merged.state.sharedSettings.notificationSettings.updatesEnabled, false);
-    assert.equal(merged.state.sharedSettings.notificationSettings.includeFavorites, true);
+    const mergedTheme = merged.state.sharedSettings.themeSettings as ThemeSettings;
+    const mergedNotif = merged.state.sharedSettings.notificationSettings as NotificationSettings;
+    assert.equal(mergedTheme.presetId, pendingTheme.id);
+    assert.equal(mergedTheme.customThemes[0].id, pendingTheme.id);
+    assert.equal(mergedNotif.enabled, true);
+    assert.equal(mergedNotif.updatesEnabled, false);
+    assert.equal(mergedNotif.includeFavorites, true);
     assert.equal(merged.state.sharedSettings.confirmSingleEpisodeDownload, false);
     console.log('✓ Priority local -> remote -> localPendingMutations.sharedSettings OK');
   }
@@ -365,10 +369,12 @@ async function runTests() {
     });
 
     const ss = sanitized.sharedSettings!;
-    assert.equal(ss.themeSettings?.presetId, userTheme.id);
-    assert.equal(ss.themeSettings?.customThemes?.length, 1);
-    assert.equal(ss.notificationSettings?.enabled, false);
-    assert.equal(ss.notificationSettings?.episodesEnabled, false);
+    const ssTheme = ss.themeSettings as ThemeSettings | undefined;
+    const ssNotif = ss.notificationSettings as NotificationSettings | undefined;
+    assert.equal(ssTheme?.presetId, userTheme.id);
+    assert.equal(ssTheme?.customThemes?.length, 1);
+    assert.equal(ssNotif?.enabled, false);
+    assert.equal(ssNotif?.episodesEnabled, false);
     assert.equal(ss.confirmSingleEpisodeDownload, false);
 
     for (const blocked of [

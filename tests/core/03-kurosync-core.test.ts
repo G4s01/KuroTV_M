@@ -1465,7 +1465,11 @@ export async function runKuroSyncCoreTests(): Promise<void> {
       sharedSettings: { aniSkipSettings: { mode: 'auto', buttonDuration: 25 } },
     }
   );
-  assert.strictEqual(mergePreserveSettings.state.sharedSettings.aniSkipSettings.mode, 'auto', 'mergeLocalAndRemote deve preservare mutation pendente di AniSkip');
+  assert.strictEqual(
+    (mergePreserveSettings.state.sharedSettings.aniSkipSettings as { mode?: string } | undefined)?.mode,
+    'auto',
+    'mergeLocalAndRemote deve preservare mutation pendente di AniSkip'
+  );
 
   // 6. SyncManager.scheduleAutoSync & pushPending full search history
   let pushedPayload: any = null;

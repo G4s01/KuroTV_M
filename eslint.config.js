@@ -16,6 +16,7 @@ module.exports = defineConfig([
       'plugins/**',
       '_KuroTV_S_ref/**',
       '_KuroTV_D_ref/**',
+      '_KuroTV_C_ref/**',
     ],
   },
   {

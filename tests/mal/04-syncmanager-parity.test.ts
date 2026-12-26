@@ -47,7 +47,11 @@ export async function runMalSyncManagerParityTests(): Promise<void> {
       assert(mig003.includes("'mal_auth'"), '0003_mal_auth.sql deve consentire entity_type mal_auth');
 
       const refTypes = fs.readFileSync(path.join(refRoot, 'packages/sync-client/src/types.ts'), 'utf-8').replace(/"/g, "'");
-      const mobileTypes = fs.readFileSync(path.join(projectRoot, 'src/services/sync/types.ts'), 'utf-8').replace(/"/g, "'");
+      const mobileTypesShim = fs.readFileSync(path.join(projectRoot, 'src/services/sync/types.ts'), 'utf-8');
+      assert(mobileTypesShim.includes("'@kurotv/common/sync'"), 'KuroTV_M sync/types.ts deve re-esportare da @kurotv/common/sync');
+      const commonTypes = fs
+        .readFileSync(path.join(projectRoot, 'node_modules/@kurotv/common/src/sync/types.ts'), 'utf-8')
+        .replace(/"/g, "'");
       for (const symbol of [
         'MalAuthSyncRecord',
         'malAuth?: MalAuthSyncRecord | null;',
@@ -57,13 +61,15 @@ export async function runMalSyncManagerParityTests(): Promise<void> {
         "'shared_settings'",
       ]) {
         assert(refTypes.includes(symbol), `_KuroTV_S_ref types.ts deve definire ${symbol}`);
-        assert(mobileTypes.includes(symbol), `KuroTV_M sync/types.ts deve allinearsi su ${symbol}`);
+        assert(commonTypes.includes(symbol), `@kurotv/common sync/types.ts deve allinearsi su ${symbol}`);
       }
 
       const refMerge = fs.readFileSync(path.join(refRoot, 'packages/sync-client/src/merge.ts'), 'utf-8');
-      const mobileMerge = fs.readFileSync(path.join(projectRoot, 'src/services/sync/merge.ts'), 'utf-8');
+      const mobileMergeShim = fs.readFileSync(path.join(projectRoot, 'src/services/sync/merge.ts'), 'utf-8');
+      assert(mobileMergeShim.includes("'@kurotv/common/sync'"), 'KuroTV_M sync/merge.ts deve re-esportare da @kurotv/common/sync');
+      const commonMerge = fs.readFileSync(path.join(projectRoot, 'node_modules/@kurotv/common/src/sync/merge.ts'), 'utf-8');
       assert(refMerge.includes('normalizeMalSettings'), '_KuroTV_S_ref merge.ts deve normalizzare sharedSettings.malSettings');
-      assert(mobileMerge.includes('normalizeMalSettings'), 'KuroTV_M merge.ts deve normalizzare sharedSettings.malSettings');
+      assert(commonMerge.includes('normalizeMalSettings'), '@kurotv/common merge.ts deve normalizzare sharedSettings.malSettings');
 
       const refSyncRoute = fs.readFileSync(path.join(refRoot, 'src/worker/routes/sync.ts'), 'utf-8');
       assert(refSyncRoute.includes('malAuth,'), '_KuroTV_S_ref GET /api/sync/pull deve esporre sempre la chiave malAuth');
@@ -210,13 +216,16 @@ export async function runMalSyncManagerParityTests(): Promise<void> {
         },
       }
     );
+    const mergedMalSettings = normalizedFromRemote.state.sharedSettings.malSettings as
+      | { autoSyncMode?: string; watchingThresholdEpisodes?: number }
+      | undefined;
     assert.strictEqual(
-      normalizedFromRemote.state.sharedSettings.malSettings?.autoSyncMode,
+      mergedMalSettings?.autoSyncMode,
       'completed_only',
       'Mutazione locale pendente sharedSettings.malSettings deve prevalere sul remoto'
     );
     assert.strictEqual(
-      normalizedFromRemote.state.sharedSettings.malSettings?.watchingThresholdEpisodes,
+      mergedMalSettings?.watchingThresholdEpisodes,
       6
     );
     const remoteClampCheck = normalizeMalSettings({

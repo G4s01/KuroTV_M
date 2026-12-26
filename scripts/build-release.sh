@@ -96,6 +96,7 @@ check_cmd() {
 # ==============================================================================
 main() {
   SKIP_BUILD=0
+  SKIP_COMMON_UPDATE=0
   AUTO_YES=0
   CLI_VERSION=""
   CLI_BUILD_NUMBER=""
@@ -107,6 +108,10 @@ main() {
         ;;
       --skip-build|--no-build)
         SKIP_BUILD=1
+        shift
+        ;;
+      --skip-common-update)
+        SKIP_COMMON_UPDATE=1
         shift
         ;;
       -v|--version)
@@ -135,6 +140,7 @@ main() {
         echo "  -b, --build-number <num>    Specifica direttamente il numero di build (versionCode)"
         echo "  -y, --yes                   Conferma automaticamente le opzioni con default 'Y' (upload GitHub e Cloudflare R2)"
         echo "  --skip-build                Salta la compilazione Gradle e riutilizza l'APK già presente in android/app/build/outputs/apk/release"
+        echo "  --skip-common-update        Salta l'aggiornamento automatico di @kurotv/common da KuroTV_C#main (utile solo offline)"
         echo "  -h, --help                  Mostra questa guida ed esce"
         echo ""
         echo "Variabili d'ambiente supportate in .env.local o .env:"
@@ -147,6 +153,9 @@ main() {
         echo "  R2_ENDPOINT_URL                  Endpoint S3 R2 (https://<ACCOUNT_ID>.r2.cloudflarestorage.com)"
         echo "  R2_BACKUP_BUCKET_NAME            Nome del bucket R2 per backup credenziali (default: kurotv-backups o kuro-tv)"
         echo "  BACKUP_ENCRYPTION_PASSPHRASE     Passphrase master per cifratura AES-256 dei backup"
+        echo "  KUROTV_COMMON_REPO_URL           URL repo git per @kurotv/common (default: https://github.com/G4s01/KuroTV_C.git)"
+        echo "  KUROTV_COMMON_BRANCH             Branch da seguire per @kurotv/common (default: main)"
+        echo "  KUROTV_COMMON_SPEC               Spec npm per @kurotv/common (default: github:G4s01/KuroTV_C#<branch>)"
         echo ""
         exit 0
         ;;
@@ -224,7 +233,117 @@ main() {
   log "Bucket R2: ${BOLD}${R2_PRIVATE_BUCKET_NAME}${NC}"
   log "Worker URL: ${BOLD}${OTA_WORKER_URL}${NC}"
 
-  # ── 3. Versioning ─────────────────────────────────────────────────────────
+  # ── 3. Aggiornamento @kurotv/common (KuroTV_C#main) ────────────────────────
+  step "Aggiornamento @kurotv/common (KuroTV_C#main)"
+
+  KUROTV_COMMON_REPO_URL="${KUROTV_COMMON_REPO_URL:-https://github.com/G4s01/KuroTV_C.git}"
+  KUROTV_COMMON_BRANCH="${KUROTV_COMMON_BRANCH:-main}"
+  KUROTV_COMMON_SPEC="${KUROTV_COMMON_SPEC:-github:G4s01/KuroTV_C#${KUROTV_COMMON_BRANCH}}"
+  KUROTV_COMMON_BASE_SPEC="${KUROTV_COMMON_SPEC%%#*}"
+
+  read_common_locked_sha() {
+    node -e '
+      const fs = require("fs");
+      try {
+        const lock = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+        const entry = lock?.packages?.["node_modules/@kurotv/common"];
+        const resolved = typeof entry?.resolved === "string" ? entry.resolved : "";
+        const m = resolved.match(/#([0-9a-fA-F]{40})$/);
+        if (m) process.stdout.write(m[1].toLowerCase());
+      } catch {}
+    ' "${ROOT_DIR}/package-lock.json" 2>/dev/null || echo ""
+  }
+
+  has_common_dist() {
+    [ -f "${ROOT_DIR}/node_modules/@kurotv/common/dist/themes/index.js" ] &&
+      [ -f "${ROOT_DIR}/node_modules/@kurotv/common/dist/sync/index.js" ]
+  }
+
+  if [ "${SKIP_BUILD}" -eq 1 ]; then
+    log "Aggiornamento @kurotv/common saltato (--skip-build: preserva coerenza con l'APK riutilizzato)."
+  elif [ "${SKIP_COMMON_UPDATE}" -eq 1 ]; then
+    warn "Aggiornamento @kurotv/common saltato esplicitamente (--skip-common-update)."
+  else
+    log "Controllo ultimo commit su ${BOLD}${KUROTV_COMMON_BRANCH}${NC} (${KUROTV_COMMON_REPO_URL})..."
+    REMOTE_COMMON_SHA=""
+    if REMOTE_LS_OUT=$(git ls-remote "${KUROTV_COMMON_REPO_URL}" "refs/heads/${KUROTV_COMMON_BRANCH}" 2>&1); then
+      REMOTE_COMMON_SHA=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk '{print $1}' | head -n 1 | tr '[:upper:]' '[:lower:]')
+    else
+      err "Impossibile interrogare ${KUROTV_COMMON_REPO_URL} (${KUROTV_COMMON_BRANCH}):"
+      err "${REMOTE_LS_OUT}"
+      err "Riprova con connessione attiva oppure usa ${BOLD}--skip-common-update${NC} per emergenze offline."
+      exit 1
+    fi
+
+    if ! [[ "${REMOTE_COMMON_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+      err "SHA remoto non valido per refs/heads/${KUROTV_COMMON_BRANCH}: '${REMOTE_COMMON_SHA}'"
+      err "Usa ${BOLD}--skip-common-update${NC} solo se necessario in emergenza offline."
+      exit 1
+    fi
+
+    LOCKED_COMMON_SHA=$(read_common_locked_sha)
+
+    if [ "${LOCKED_COMMON_SHA}" = "${REMOTE_COMMON_SHA}" ] && has_common_dist; then
+      COMMON_VER=$(node -p "try { require('./node_modules/@kurotv/common/package.json').version || 'unknown' } catch { 'unknown' }")
+      ok "@kurotv/common v${COMMON_VER} già allineato a ${KUROTV_COMMON_BRANCH} (${REMOTE_COMMON_SHA:0:7})."
+    else
+      OLD_LABEL="${LOCKED_COMMON_SHA:0:7}"
+      [ -z "${OLD_LABEL}" ] && OLD_LABEL="non installato"
+      log "Aggiornamento @kurotv/common: ${OLD_LABEL} → ${BOLD}${REMOTE_COMMON_SHA:0:7}${NC}..."
+
+      if ! npm install --allow-git=root --no-audit --no-fund "${KUROTV_COMMON_SPEC}"; then
+        err "Installazione di ${KUROTV_COMMON_SPEC} fallita!"
+        exit 1
+      fi
+
+      NEW_LOCKED_SHA=$(read_common_locked_sha)
+      if [ "${NEW_LOCKED_SHA}" != "${REMOTE_COMMON_SHA}" ]; then
+        log "Lockfile ancora su ${NEW_LOCKED_SHA:0:7} → aggiornamento esplicito al commit ${REMOTE_COMMON_SHA:0:7}..."
+        if ! npm install --allow-git=root --no-audit --no-fund "${KUROTV_COMMON_BASE_SPEC}#${REMOTE_COMMON_SHA}"; then
+          err "Installazione esplicita di ${KUROTV_COMMON_BASE_SPEC}#${REMOTE_COMMON_SHA} fallita!"
+          exit 1
+        fi
+        # Preserva lo spec simbolico (es. #main) in package.json e in root entry del lockfile
+        node -e '
+          const fs = require("fs");
+          const [pkgPath, lockPath, spec] = process.argv.slice(1);
+          const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+          if (pkg.dependencies && "@kurotv/common" in pkg.dependencies) {
+            pkg.dependencies["@kurotv/common"] = spec;
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+          }
+          const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+          if (lock.packages?.[""]?.dependencies && "@kurotv/common" in lock.packages[""].dependencies) {
+            lock.packages[""].dependencies["@kurotv/common"] = spec;
+            fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n");
+          }
+        ' "${ROOT_DIR}/package.json" "${ROOT_DIR}/package-lock.json" "${KUROTV_COMMON_SPEC}"
+        NEW_LOCKED_SHA=$(read_common_locked_sha)
+      fi
+
+      if [ "${NEW_LOCKED_SHA}" != "${REMOTE_COMMON_SHA}" ]; then
+        err "Discrepanza SHA in package-lock.json! Atteso ${REMOTE_COMMON_SHA}, trovato '${NEW_LOCKED_SHA}'."
+        exit 1
+      fi
+
+      if ! has_common_dist; then
+        err "Artefatti dist/ mancanti in node_modules/@kurotv/common (verifica build committata su KuroTV_C#${KUROTV_COMMON_BRANCH})."
+        exit 1
+      fi
+
+      COMMON_VER=$(node -p "try { require('./node_modules/@kurotv/common/package.json').version || 'unknown' } catch { 'unknown' }")
+      ok "@kurotv/common aggiornato a v${COMMON_VER} (${KUROTV_COMMON_BRANCH}@${REMOTE_COMMON_SHA:0:7})."
+
+      log "Esecuzione gate di verifica (npm test) prima di versioning e Gradle..."
+      if ! npm test; then
+        err "Suite npm test fallita dopo l'aggiornamento di @kurotv/common (${REMOTE_COMMON_SHA:0:7})! Rilascio interrotto."
+        exit 1
+      fi
+      ok "Gate npm test superato con @kurotv/common (${REMOTE_COMMON_SHA:0:7})."
+    fi
+  fi
+
+  # ── 4. Versioning ─────────────────────────────────────────────────────────
   step "Versioning"
 
   CURRENT_VERSION=$(node -p "try { require('./app.json').expo.version || require('./package.json').version || '1.0.0' } catch { '1.0.0' }")
