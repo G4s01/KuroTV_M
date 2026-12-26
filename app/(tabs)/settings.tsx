@@ -43,7 +43,7 @@ export default function SettingsScreen() {
   const navigation = useNavigation();
   const params = useLocalSearchParams<{ scrollTo?: string }>();
   const insets = useSafeAreaInsets();
-  const { theme } = useTheme();
+  const { theme, activeThemeName, mode: activeThemeMode } = useTheme();
   const { isTablet } = useResponsiveLayout();
   const primaryContrast = getContrastTextColor(theme.colors.primary);
   const { update } = usePendingUpdate();
@@ -93,15 +93,6 @@ export default function SettingsScreen() {
   // --------------------------------------------------------------------------
   // Synchronous State Snapshots from Storage & Services (Refreshed on Focus)
   // --------------------------------------------------------------------------
-  const [themeFamily, setThemeFamily] = useState<string>(() => AppStorage.getThemeFamily() || 'oled');
-  const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
-    const fam = AppStorage.getThemeFamily() || 'oled';
-    const cleanFam = fam === 'default' ? 'oled' : fam;
-    if (cleanFam === 'pikachu') return AppStorage.getPikachuMode() || 'dark';
-    if (cleanFam === 'orchid') return AppStorage.getOrchidMode() || 'dark';
-    if (cleanFam === 'rainbow') return AppStorage.getRainbowMode() || 'dark';
-    return AppStorage.getThemeMode() === 'light' ? 'light' : 'dark';
-  });
   const [navBarMode, setNavBarMode] = useState<NavBarMode>(() => AppStorage.getNavBarMode());
   const [aniSkipSettings, setAniSkipSettings] = useState<AniSkipSettings>(() => AppStorage.getAniSkipSettings());
   const [playerTapDelayMs, setPlayerTapDelayMs] = useState<PlayerTapDelayMs>(() => AppStorage.getPlayerTapDelayMs());
@@ -134,14 +125,6 @@ export default function SettingsScreen() {
   // Refresh dynamic states on screen focus so subtitles update in real-time
   useFocusEffect(
     useCallback(() => {
-      const fam = AppStorage.getThemeFamily() || 'oled';
-      const cleanFam = fam === 'default' ? 'oled' : fam;
-      setThemeFamily(cleanFam);
-      if (cleanFam === 'pikachu') setThemeMode(AppStorage.getPikachuMode() || 'dark');
-      else if (cleanFam === 'orchid') setThemeMode(AppStorage.getOrchidMode() || 'dark');
-      else if (cleanFam === 'rainbow') setThemeMode(AppStorage.getRainbowMode() || 'dark');
-      else setThemeMode(AppStorage.getThemeMode() === 'light' ? 'light' : 'dark');
-
       setNavBarMode(AppStorage.getNavBarMode());
       setAniSkipSettings(AppStorage.getAniSkipSettings());
       setPlayerTapDelayMs(AppStorage.getPlayerTapDelayMs());
@@ -196,7 +179,7 @@ export default function SettingsScreen() {
   // --------------------------------------------------------------------------
   // Formatted Subtitles for Glanceability
   // --------------------------------------------------------------------------
-  const appearanceSubtitle = `${themeFamily.toUpperCase()} • NAVBAR ${navBarMode === 'auto-hide' ? 'AUTO' : 'FISSA'}`;
+  const appearanceSubtitle = `${activeThemeName.toUpperCase()} (${activeThemeMode === 'light' ? 'LIGHT' : 'DARK'}) • NAVBAR ${navBarMode === 'auto-hide' ? 'AUTO' : 'FISSA'}`;
 
   const aniskipLabel =
     aniSkipSettings.mode === 'auto'

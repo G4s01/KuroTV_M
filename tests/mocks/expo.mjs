@@ -84,6 +84,7 @@ export const useSegments = () => ['(tabs)'];
 export const StatusBar = () => null;
 
 export const Image = () => null;
+export const LinearGradient = ({ children }) => children || null;
 export const VideoView = () => null;
 export const useVideoPlayer = () => ({
   play: () => {},
@@ -204,6 +205,7 @@ export default {
   useSegments,
   StatusBar,
   Image,
+  LinearGradient,
   VideoView,
   CameraView,
   useCameraPermissions,

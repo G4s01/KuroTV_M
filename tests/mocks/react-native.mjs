@@ -25,6 +25,7 @@ export const Dimensions = {
 export const View = ({ children }) => children;
 export const Text = ({ children }) => children;
 export const ScrollView = ({ children }) => children;
+export const KeyboardAvoidingView = ({ children }) => children;
 export const Pressable = ({ children }) => children;
 export const TouchableOpacity = Pressable;
 export const TouchableHighlight = Pressable;
@@ -134,6 +135,7 @@ export default {
   View,
   Text,
   ScrollView,
+  KeyboardAvoidingView,
   Pressable,
   TouchableOpacity,
   TouchableHighlight,

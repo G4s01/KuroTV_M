@@ -62,7 +62,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = React.memo(({
       onRequestClose={handleCancel}
     >
       <Pressable
-        style={styles.modalOverlay}
+        style={[
+          styles.modalOverlay,
+          { backgroundColor: theme.colors.overlay || 'rgba(0, 0, 0, 0.75)' },
+        ]}
         onPress={handleCancel}
         accessibilityRole="none"
       >

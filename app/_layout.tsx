@@ -4,6 +4,7 @@ import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import * as ScreenOrientation from 'expo-screen-orientation';
+import * as SystemUI from 'expo-system-ui';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -37,12 +38,18 @@ const queryClient = new QueryClient({
 });
 
 function RootNavigation() {
-  const { theme } = useTheme();
-  const isLight = theme.name === 'light';
+  const { theme, mode } = useTheme();
+  const isLight = mode === 'light';
   const pathname = usePathname();
   const router = useRouter();
   const isPlayerRouteRef = React.useRef(false);
   isPlayerRouteRef.current = Boolean(pathname?.startsWith('/player'));
+
+  React.useEffect(() => {
+    if (theme.colors.background) {
+      SystemUI.setBackgroundColorAsync(theme.colors.background).catch(() => {});
+    }
+  }, [theme.colors.background]);
 
   const [navBarMode, setNavBarMode] = React.useState<NavBarMode>(() => AppStorage.getNavBarMode());
 
