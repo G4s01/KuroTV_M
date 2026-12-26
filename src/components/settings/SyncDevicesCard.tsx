@@ -66,6 +66,16 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
   onRefreshCompleteRef.current = onRefreshComplete;
   const onDisconnectedRef = useRef(onDisconnected);
   onDisconnectedRef.current = onDisconnected;
+  const isMountedRef = useRef(true);
+  const loadRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      loadRequestIdRef.current += 1;
+    };
+  }, []);
 
   // Unified ConfirmModal state
   const [confirmState, setConfirmState] = useState<PendingConfirmState>({
@@ -85,10 +95,12 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
   }, []);
 
   const loadDevices = useCallback(async () => {
+    const requestId = ++loadRequestIdRef.current;
     setIsLoading(true);
     setErrorMsg(null);
     try {
       const res = await SyncManager.listDevices();
+      if (!isMountedRef.current || requestId !== loadRequestIdRef.current) return;
       if (res.ok) {
         setDevices(res.devices);
         setCurrentDeviceId(res.currentDeviceId || SyncManager.getCurrentDeviceId());
@@ -99,10 +111,13 @@ export const SyncDevicesCard: React.FC<SyncDevicesCardProps> = React.memo(({
         }
       }
     } catch (err: any) {
+      if (!isMountedRef.current || requestId !== loadRequestIdRef.current) return;
       setErrorMsg(err?.message || 'ERRORE DI RETE NEL CARICAMENTO DISPOSITIVI');
     } finally {
-      setIsLoading(false);
-      onRefreshCompleteRef.current?.();
+      if (isMountedRef.current && requestId === loadRequestIdRef.current) {
+        setIsLoading(false);
+        onRefreshCompleteRef.current?.();
+      }
     }
   }, []);
 

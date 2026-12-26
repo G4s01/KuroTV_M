@@ -22,7 +22,6 @@ export const ActiveDownloadCard = React.memo<ActiveDownloadCardProps>(
     const isDownloading = item.status === 'downloading';
     const isPaused = item.status === 'paused';
     const isError = item.status === 'error';
-    const isQueued = item.status === 'queued';
 
     let statusLabel = 'IN CODA';
     let statusColor = theme.colors.textMuted;

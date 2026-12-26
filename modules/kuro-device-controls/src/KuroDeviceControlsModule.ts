@@ -10,6 +10,8 @@ export type KuroDeviceControlsEvents = {
 };
 
 declare class KuroDeviceControlsNativeModule extends NativeModule<KuroDeviceControlsEvents> {
+  getSupportedAbis(): string[];
+  computeFileSha256(fileUri: string): Promise<string>;
   getSystemVolumeInfo(): SystemVolumeInfo;
   setSystemVolume(volume: number): SystemVolumeInfo;
   getSystemBrightness(): number;

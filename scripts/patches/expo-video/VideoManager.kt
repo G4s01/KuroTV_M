@@ -52,16 +52,19 @@ object VideoManager {
   }
 
   fun onModuleDestroyed(appContext: AppContext) {
-    pictureInPicture.release()
+    if (::pictureInPicture.isInitialized) {
+      pictureInPicture.release()
+    }
     listeners.clear()
   }
 
   fun registerListener(listener: VideoManagerListener) {
+    listeners.removeAll { it.get() == null }
     listeners.add(WeakReference(listener))
   }
 
   fun unregisterListener(listener: VideoManagerListener) {
-    listeners.retainAll { it.get() != listener }
+    listeners.retainAll { it.get() != null && it.get() != listener }
   }
 
   fun registerVideoView(videoView: VideoView) {

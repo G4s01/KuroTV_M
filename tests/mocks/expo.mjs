@@ -5,7 +5,16 @@ export const Constants = {
   },
 };
 
-export const requireOptionalNativeModule = () => null;
+const mockNativeModules = new Map();
+export const setMockNativeModule = (name, mod) => {
+  if (mod === undefined) {
+    mockNativeModules.delete(name);
+  } else {
+    mockNativeModules.set(name, mod);
+  }
+};
+export const requireOptionalNativeModule = (name) =>
+  mockNativeModules.has(name) ? mockNativeModules.get(name) : null;
 export const requireNativeModule = () => ({});
 export class NativeModule {
   addListener() {
@@ -17,21 +26,55 @@ export const registerWebModule = (cls) => new cls();
 export const documentDirectory = '/mock/documents/';
 
 export let mockFileContent = '';
+let mockGetInfoAsyncHandler = null;
+let mockDeleteAsyncHandler = null;
+let mockDownloadHandler = null;
+let mockNetworkStateHandler = null;
+let mockMakeDirectoryAsyncHandler = null;
 export const setMockFileContent = (content) => { mockFileContent = content; };
+export const setMockGetInfoAsyncHandler = (fn) => {
+  mockGetInfoAsyncHandler = typeof fn === 'function' ? fn : null;
+};
+export const setMockDeleteAsyncHandler = (fn) => {
+  mockDeleteAsyncHandler = typeof fn === 'function' ? fn : null;
+};
+export const setMockDownloadHandler = (fn) => {
+  mockDownloadHandler = typeof fn === 'function' ? fn : null;
+};
+export const setMockNetworkStateHandler = (fn) => {
+  mockNetworkStateHandler = typeof fn === 'function' ? fn : null;
+};
+export const setMockMakeDirectoryAsyncHandler = (fn) => {
+  mockMakeDirectoryAsyncHandler = typeof fn === 'function' ? fn : null;
+};
 export const readAsStringAsync = async () => mockFileContent;
-export const makeDirectoryAsync = async () => {};
-export const getInfoAsync = async () => ({ exists: true, size: 104857600 });
-export const deleteAsync = async () => {};
+export const makeDirectoryAsync = async (...args) => {
+  if (mockMakeDirectoryAsyncHandler) {
+    return await mockMakeDirectoryAsyncHandler(...args);
+  }
+};
+export const getInfoAsync = async (...args) =>
+  mockGetInfoAsyncHandler
+    ? await mockGetInfoAsyncHandler(...args)
+    : { exists: true, size: 104857600 };
+export const deleteAsync = async (...args) => {
+  if (mockDeleteAsyncHandler) {
+    return await mockDeleteAsyncHandler(...args);
+  }
+};
 export const getFreeDiskStorageAsync = async () => 50000000000;
 export const StorageAccessFramework = {
   requestDirectoryPermissionsAsync: async () => ({ granted: true, directoryUri: 'content://mock/dir' }),
 };
 
-export const getNetworkStateAsync = async () => ({
-  isConnected: true,
-  isInternetReachable: true,
-  type: 'WIFI',
-});
+export const getNetworkStateAsync = async () =>
+  mockNetworkStateHandler
+    ? await mockNetworkStateHandler()
+    : {
+        isConnected: true,
+        isInternetReachable: true,
+        type: 'WIFI',
+      };
 export const NetworkStateType = {
   NONE: 'NONE',
   UNKNOWN: 'UNKNOWN',
@@ -40,10 +83,15 @@ export const NetworkStateType = {
   ETHERNET: 'ETHERNET',
 };
 
-export const createDownloadResumable = () => ({
-  downloadAsync: async () => ({ uri: '/mock/downloaded.apk' }),
-  pauseAsync: async () => ({ fileUri: '/mock/downloaded.apk' }),
-});
+export const createDownloadResumable = (uri, fileUri, options, callback, resumeData) => {
+  if (mockDownloadHandler) {
+    return mockDownloadHandler(uri, fileUri, options, callback, resumeData);
+  }
+  return {
+    downloadAsync: async () => ({ uri: '/mock/downloaded.apk' }),
+    pauseAsync: async () => ({ fileUri: '/mock/downloaded.apk' }),
+  };
+};
 
 export const startActivityAsync = async () => {};
 
@@ -246,8 +294,16 @@ export default {
   makeDirectoryAsync,
   readAsStringAsync,
   setMockFileContent,
+  setMockNativeModule,
+  setMockGetInfoAsyncHandler,
+  setMockDeleteAsyncHandler,
+  setMockDownloadHandler,
+  setMockNetworkStateHandler,
+  setMockMakeDirectoryAsyncHandler,
+  requireOptionalNativeModule,
   getInfoAsync,
   deleteAsync,
+  createDownloadResumable,
   getFreeDiskStorageAsync,
   StorageAccessFramework,
   getNetworkStateAsync,

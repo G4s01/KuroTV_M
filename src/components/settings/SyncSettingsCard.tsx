@@ -93,6 +93,12 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
         tone: 'success',
       });
       setTimeout(() => setSyncFeedback(null), 3500);
+    } else if (res.skipped) {
+      setSyncFeedback({
+        text: res.error || 'SINCRONIZZAZIONE GIÀ IN CORSO',
+        tone: 'warning',
+      });
+      setTimeout(() => setSyncFeedback(null), 3000);
     } else {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       setSyncFeedback({

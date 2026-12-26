@@ -8,3 +8,4 @@ export * from './comments-pip';
 export * from './playback-state';
 export * from './device-controls';
 export * from './tap-gestures';
+export * from './hooks';

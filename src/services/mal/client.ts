@@ -1,4 +1,4 @@
-import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios';
+import { create as createAxios, type AxiosInstance, type AxiosRequestConfig } from 'axios';
 import { MalAuthError, MalAuthService } from './auth';
 import {
   MAL_API_BASE_URL,
@@ -19,11 +19,30 @@ import type {
 
 const MAX_LIST_PAGES = 20;
 
+export function parseRetryAfterMs(headerValue: unknown, now = Date.now()): number | undefined {
+  if (headerValue === undefined || headerValue === null) return undefined;
+  const raw = Array.isArray(headerValue) ? String(headerValue[0] ?? '') : String(headerValue);
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const asSeconds = Number(trimmed);
+    return Number.isFinite(asSeconds) && asSeconds >= 0
+      ? Math.round(asSeconds * 1000)
+      : undefined;
+  }
+  const asDateMs = Date.parse(trimmed);
+  if (Number.isFinite(asDateMs)) {
+    return Math.max(0, asDateMs - now);
+  }
+  return undefined;
+}
+
 export class MalApiError extends Error {
   status?: number;
   isRateLimit: boolean;
   isNetworkError: boolean;
   isAuthError: boolean;
+  retryAfterMs?: number;
 
   constructor(
     message: string,
@@ -32,6 +51,7 @@ export class MalApiError extends Error {
       isRateLimit?: boolean;
       isNetworkError?: boolean;
       isAuthError?: boolean;
+      retryAfterMs?: number;
     }
   ) {
     super(message);
@@ -40,6 +60,10 @@ export class MalApiError extends Error {
     this.isRateLimit = Boolean(options?.isRateLimit);
     this.isNetworkError = Boolean(options?.isNetworkError);
     this.isAuthError = Boolean(options?.isAuthError);
+    this.retryAfterMs =
+      typeof options?.retryAfterMs === 'number' && Number.isFinite(options.retryAfterMs)
+        ? Math.max(0, options.retryAfterMs)
+        : undefined;
   }
 }
 
@@ -98,7 +122,7 @@ function normalizeListNodeEntry(
 }
 
 class MalClientClass {
-  private http: AxiosInstance = axios.create({
+  private http: AxiosInstance = createAxios({
     baseURL: MAL_API_BASE_URL,
     timeout: 15000,
   });
@@ -106,7 +130,7 @@ class MalClientClass {
   setAxiosInstanceForTest(instance?: AxiosInstance | null): void {
     this.http =
       instance ||
-      axios.create({
+      createAxios({
         baseURL: MAL_API_BASE_URL,
         timeout: 15000,
       });
@@ -163,9 +187,15 @@ class MalClientClass {
         'Errore richiesta MyAnimeList';
 
       if (status === 429) {
+        const headers = err?.response?.headers;
+        const retryAfterRaw =
+          typeof headers?.get === 'function'
+            ? headers.get('retry-after')
+            : headers?.['retry-after'] ?? headers?.['Retry-After'];
         throw new MalApiError('Troppe richieste verso MyAnimeList (rate limit). Riprova tra poco.', {
           status,
           isRateLimit: true,
+          retryAfterMs: parseRetryAfterMs(retryAfterRaw),
         });
       }
 

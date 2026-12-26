@@ -1,7 +1,18 @@
-import { AppStorage, StorageKeys } from '../storage/app-storage';
-import { KuroSyncClient, KuroSyncHttpError } from './client';
+import { AppStorage, StorageKeys, parseWatchItemCompoundKey } from '../storage/app-storage';
+import { KuroSyncClient } from './client';
 import { mergeLocalAndRemote } from './merge';
 import { getDeviceName } from './device-info';
+import {
+  classifySyncError,
+  isSyncAuthError,
+  isSyncProxyBlockError,
+  type SyncErrorKind,
+} from './error-classification';
+import {
+  EXCLUDED_SHARED_SETTING_KEYS,
+  isPlainObject,
+  sanitizePushPayloadPure,
+} from './payload-sanitizer';
 import {
   parseKuroSyncDeepLink,
   type ParsedKuroSyncDeepLink,
@@ -21,9 +32,6 @@ import { NotificationStore, readNotificationSettings } from '../notifications';
 import { DownloadService } from '../downloads';
 import {
   normalizeConfirmSingleEpisodeDownload,
-  normalizeMalSettings,
-  normalizeNotificationSettings,
-  normalizeThemeSettings,
   type DeltaPushRequest,
   type LocalStorageState,
   type ProfileItem,
@@ -34,8 +42,6 @@ import {
   type UpdateDeviceRequest,
   type RevokeWebSessionsRequest,
   type WatchProgressItem,
-  type AnimeItem,
-  type ContinueWatchingItem,
   type WatchHistoryItem,
 } from './types';
 import type { SaveProgressPayload } from '../storage/app-storage';
@@ -43,7 +49,14 @@ import type { SaveProgressPayload } from '../storage/app-storage';
 export const DEFAULT_SYNC_SERVER_URL = '';
 export const KUROSYNC_GITHUB_REPO_URL = 'https://github.com/G4s01/KuroTV_S';
 
-export type SyncErrorKind = 'auth' | 'proxy_blocked' | 'network' | null;
+export {
+  classifySyncError,
+  isSyncAuthError,
+  isSyncProxyBlockError,
+  parseKuroSyncDeepLink,
+  type ParsedKuroSyncDeepLink,
+  type SyncErrorKind,
+};
 
 export interface SyncStatus {
   isConnected: boolean;
@@ -58,114 +71,6 @@ export interface SyncStatus {
   isErrorDismissed: boolean;
   isAutoSyncSuppressed: boolean;
   pendingCount: number;
-}
-
-function extractSyncErrorDetails(
-  err?: unknown,
-  status?: number,
-  meta?: { isProxyBlock?: boolean; isHtmlResponse?: boolean }
-): {
-  message: string;
-  status?: number;
-  isProxyBlock: boolean;
-  isHtmlResponse: boolean;
-} {
-  const message =
-    typeof err === 'string'
-      ? err
-      : err && typeof err === 'object' && 'message' in err
-        ? String((err as any).message || '')
-        : '';
-  const effectiveStatus =
-    typeof status === 'number'
-      ? status
-      : err && typeof err === 'object' && typeof (err as any).status === 'number'
-        ? (err as any).status
-        : undefined;
-  const isProxyBlock = Boolean(
-    meta?.isProxyBlock ||
-      (err &&
-        typeof err === 'object' &&
-        ((err as any).isProxyBlock || err instanceof KuroSyncHttpError && err.isProxyBlock))
-  );
-  const isHtmlResponse = Boolean(
-    meta?.isHtmlResponse ||
-      (err &&
-        typeof err === 'object' &&
-        ((err as any).isHtmlResponse || err instanceof KuroSyncHttpError && err.isHtmlResponse))
-  );
-  return {
-    message,
-    status: effectiveStatus,
-    isProxyBlock,
-    isHtmlResponse,
-  };
-}
-
-export function isSyncProxyBlockError(
-  err?: unknown,
-  status?: number,
-  meta?: { isProxyBlock?: boolean; isHtmlResponse?: boolean }
-): boolean {
-  const info = extractSyncErrorDetails(err, status, meta);
-  if (info.isProxyBlock || info.isHtmlResponse) return true;
-  if (info.status === 403) return true;
-  if (!info.message) return false;
-  return /cloudflare|error code:\s*1020|attention required|you have been blocked|accesso bloccato|connessione al server rifiutata|\b403\b|\bforbidden\b/i.test(
-    info.message
-  );
-}
-
-export function isSyncAuthError(
-  err?: unknown,
-  status?: number,
-  meta?: { isProxyBlock?: boolean; isHtmlResponse?: boolean }
-): boolean {
-  const info = extractSyncErrorDetails(err, status, meta);
-  // Cloudflare, reverse proxy, HTML blocks, and HTTP 403 must never trigger destructive token logout
-  if (info.isProxyBlock || info.isHtmlResponse) return false;
-  if (info.status === 403) return false;
-  if (isSyncProxyBlockError(err, info.status, meta)) return false;
-  if (info.status === 401) return true;
-  if (!info.message) return false;
-  const lower = info.message.toLowerCase();
-  return (
-    lower.includes('401') ||
-    lower.includes('unauthorized') ||
-    lower.includes('token non valido') ||
-    lower.includes('token non autorizzato') ||
-    lower.includes('invalid or revoked token') ||
-    lower.includes('sessione scaduta')
-  );
-}
-
-export function classifySyncError(
-  err?: unknown,
-  status?: number,
-  meta?: { isProxyBlock?: boolean; isHtmlResponse?: boolean }
-): SyncErrorKind {
-  if (isSyncProxyBlockError(err, status, meta)) return 'proxy_blocked';
-  if (isSyncAuthError(err, status, meta)) return 'auth';
-  return 'network';
-}
-
-export { parseKuroSyncDeepLink, type ParsedKuroSyncDeepLink };
-
-const EXCLUDED_SHARED_SETTING_KEYS = new Set([
-  'player.brightness',
-  'navBarMode',
-  'customDirectoryUri',
-  'wifiOnly',
-  'NOTIFICATION_STATE',
-  'batteryPromptSilenced',
-  'lastEpisodeCheckAt',
-  'lastUpdateCheckAt',
-  'notifiedEpisodes',
-  'lastNotifiedUpdateVersionCode',
-]);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function applyMergedSharedSettings(
@@ -224,167 +129,33 @@ export function sanitizePushPayload(
   payload: DeltaPushRequest,
   includeMalAuth = AppStorage.getSyncServerSupportsMalAuth()
 ): DeltaPushRequest {
-  const sanitized: DeltaPushRequest = { ...payload };
+  return sanitizePushPayloadPure(payload, includeMalAuth);
+}
 
-  if (includeMalAuth && sanitized.malAuth) {
-    const ma = sanitized.malAuth;
-    if (ma.clientId && ma.accessToken && ma.refreshToken) {
-      sanitized.malAuth = {
-        profileId: ma.profileId,
-        clientId: ma.clientId.trim(),
-        accessToken: ma.accessToken,
-        refreshToken: ma.refreshToken,
-        expiresAt: typeof ma.expiresAt === 'number' ? ma.expiresAt : 0,
-        tokenType: ma.tokenType || 'Bearer',
-        username: ma.username,
-        userId: ma.userId,
-        picture: ma.picture,
-        updatedAt: typeof ma.updatedAt === 'number' && ma.updatedAt > 0 ? ma.updatedAt : Date.now(),
-      };
-    } else {
-      delete sanitized.malAuth;
-    }
-  } else {
-    delete sanitized.malAuth;
-  }
-
-  if (Array.isArray(sanitized.favorites)) {
-    sanitized.favorites = sanitized.favorites.map((f) => ({
-      ...f,
-      title: f.title || 'Anime',
-      thumbnail: f.thumbnail || '',
-      link: f.link || '',
-      genres: Array.isArray(f.genres) ? f.genres : [],
-      updatedAt: f.updatedAt || Date.now(),
-    }));
-  }
-
-  if (Array.isArray(sanitized.continueWatching)) {
-    sanitized.continueWatching = sanitized.continueWatching.map((c) => ({
-      ...c,
-      title: c.title || 'Anime',
-      thumbnail: c.thumbnail || '',
-      episodeId: c.episodeId || '',
-      episodeNumber: typeof c.episodeNumber === 'number' ? c.episodeNumber : 1,
-      position: typeof c.position === 'number' ? c.position : 0,
-      duration: typeof c.duration === 'number' ? c.duration : 0,
-      percentage: typeof c.percentage === 'number' ? c.percentage : 0,
-      isCaughtUp: Boolean(c.isCaughtUp),
-      updatedAt: c.updatedAt || Date.now(),
-    }));
-  }
-
-  if (Array.isArray(sanitized.watchHistory)) {
-    sanitized.watchHistory = sanitized.watchHistory.map((h) => ({
-      ...h,
-      title: h.title || 'Anime',
-      thumbnail: h.thumbnail || '',
-      episodeId: h.episodeId || '',
-      episodeNumber: typeof h.episodeNumber === 'number' ? h.episodeNumber : 1,
-      position: typeof h.position === 'number' ? h.position : 0,
-      duration: typeof h.duration === 'number' ? h.duration : 0,
-      progressPercent: typeof h.progressPercent === 'number' ? h.progressPercent : 0,
-      isCompleted: Boolean(h.isCompleted),
-      updatedAt: h.updatedAt || Date.now(),
-    }));
-  }
-
-  if (Array.isArray(sanitized.watchProgress)) {
-    sanitized.watchProgress = sanitized.watchProgress.map((p) => ({
-      ...p,
-      animeTitle: p.animeTitle || 'Anime',
-      thumbnail: p.thumbnail || '',
-      episodeId: p.episodeId || '',
-      episodeNumber: typeof p.episodeNumber === 'number' ? p.episodeNumber : 1,
-      currentTime: typeof p.currentTime === 'number' ? p.currentTime : 0,
-      duration: typeof p.duration === 'number' ? p.duration : 0,
-      percentage: typeof p.percentage === 'number' ? p.percentage : 0,
-      isCompleted: Boolean(p.isCompleted),
-      updatedAt: p.updatedAt || Date.now(),
-    }));
-  }
-
-  if (Array.isArray(sanitized.searchHistory)) {
-    sanitized.searchHistory = sanitized.searchHistory
-      .filter((s) => s && typeof s.query === 'string' && s.query.trim().length > 0)
-      .map((s) => ({
-        query: s.query.trim(),
-        timestamp: typeof s.timestamp === 'number' && s.timestamp > 0 ? s.timestamp : Date.now(),
-      }));
-  }
-
-  if (isPlainObject(sanitized.sharedSettings)) {
-    const nextSharedSettings: Record<string, any> = {};
-    for (const [key, value] of Object.entries(sanitized.sharedSettings)) {
-      if (EXCLUDED_SHARED_SETTING_KEYS.has(key) || value === undefined) {
-        continue;
-      }
-      nextSharedSettings[key] = value;
-    }
-    if ('malSettings' in nextSharedSettings) {
-      if (isPlainObject(nextSharedSettings.malSettings)) {
-        nextSharedSettings.malSettings = normalizeMalSettings(nextSharedSettings.malSettings);
-      } else {
-        delete nextSharedSettings.malSettings;
-      }
-    }
-    if ('themeSettings' in nextSharedSettings) {
-      if (isPlainObject(nextSharedSettings.themeSettings)) {
-        nextSharedSettings.themeSettings = normalizeThemeSettings(nextSharedSettings.themeSettings);
-      } else {
-        delete nextSharedSettings.themeSettings;
-      }
-    }
-    if ('notificationSettings' in nextSharedSettings) {
-      if (isPlainObject(nextSharedSettings.notificationSettings)) {
-        nextSharedSettings.notificationSettings = normalizeNotificationSettings(
-          nextSharedSettings.notificationSettings
-        );
-      } else {
-        delete nextSharedSettings.notificationSettings;
-      }
-    }
-    if ('confirmSingleEpisodeDownload' in nextSharedSettings) {
-      nextSharedSettings.confirmSingleEpisodeDownload = normalizeConfirmSingleEpisodeDownload(
-        nextSharedSettings.confirmSingleEpisodeDownload
-      );
-    }
-    sanitized.sharedSettings = nextSharedSettings;
-  }
-
-  if (Array.isArray(sanitized.deletions)) {
-    const validTypes = new Set([
-      'favorite',
-      'continue_watching',
-      'watch_history',
-      'watch_progress',
-      'shared_settings',
-      'search_history',
-    ]);
-    if (includeMalAuth) {
-      validTypes.add('mal_auth');
-    }
-    sanitized.deletions = sanitized.deletions
-      .filter((d) => d && typeof d.key === 'string' && validTypes.has(d.type))
-      .map((d) => ({
-        type: d.type,
-        key: d.key,
-        deletedAt: typeof d.deletedAt === 'number' && d.deletedAt > 0 ? d.deletedAt : Date.now(),
-      }));
-  }
-
-  return sanitized;
+function hasDeltaPushContent(payload: DeltaPushRequest): boolean {
+  return Boolean(
+    (payload.favorites && payload.favorites.length > 0) ||
+      (payload.continueWatching && payload.continueWatching.length > 0) ||
+      (payload.watchHistory && payload.watchHistory.length > 0) ||
+      (payload.watchProgress && payload.watchProgress.length > 0) ||
+      (payload.sharedSettings && Object.keys(payload.sharedSettings).length > 0) ||
+      (payload.searchHistory && payload.searchHistory.length > 0) ||
+      payload.malAuth ||
+      (payload.deletions && payload.deletions.length > 0)
+  );
 }
 
 class SyncManagerClass {
   private client: KuroSyncClient;
   private isSyncing = false;
+  private syncGeneration = 0;
   private lastError: string | null = null;
   private lastErrorKind: SyncErrorKind = null;
   private isErrorDismissed = false;
   private isAutoSyncSuppressed = false;
   private lastSwitchStatus: number | undefined = undefined;
   private lastSwitchErrorKind: SyncErrorKind = null;
+  private lastSwitchError: string | null = null;
   private listeners = new Set<(status: SyncStatus) => void>();
   private lastKnownServerUrl = '';
 
@@ -686,6 +457,191 @@ class SyncManagerClass {
   // Connection Methods
   // --------------------------------------------------------------------------
 
+  private async persistSessionAndBootstrap(params: {
+    serverUrl: string;
+    deviceToken: string;
+    deviceId?: string;
+    profileId?: string;
+    profileName?: string;
+    expectedGeneration?: number;
+  }): Promise<{
+    ok: boolean;
+    message?: string;
+    errorKind?: SyncErrorKind;
+    isProxyBlocked?: boolean;
+  }> {
+    const { serverUrl, deviceToken, deviceId, profileId, profileName, expectedGeneration } = params;
+    const cleanUrl = serverUrl?.trim().replace(/\/+$/, '');
+    const cleanToken = deviceToken?.trim();
+    if (!cleanUrl || !cleanToken) {
+      return { ok: false, message: 'Parametri di connessione non validi' };
+    }
+    if (expectedGeneration !== undefined && this.syncGeneration !== expectedGeneration) {
+      return { ok: false, message: 'Connessione annullata' };
+    }
+
+    const myGen = ++this.syncGeneration;
+    this.cancelAutoSync();
+    this.stopPeriodicSync();
+
+    const prevServerUrl = AppStorage.getString(StorageKeys.SYNC_SERVER_URL);
+    const prevServerUrlBackup = AppStorage.getString('sync.server_url_backup');
+    const prevDeviceToken = AppStorage.getString(StorageKeys.SYNC_DEVICE_TOKEN);
+    const prevDeviceId = AppStorage.getString(StorageKeys.SYNC_DEVICE_ID);
+    const prevProfileId = AppStorage.getString(StorageKeys.SYNC_PROFILE_ID);
+    const prevProfileName = AppStorage.getString(StorageKeys.SYNC_PROFILE_NAME);
+    const prevIsEnabled = AppStorage.getBoolean(StorageKeys.SYNC_IS_ENABLED);
+    const prevIsPaused = AppStorage.isSyncPaused();
+    const targetCursorId = profileId || '';
+    const prevTargetCursor = AppStorage.getProfileLastSyncTimestamp(targetCursorId);
+    const prevLastPullDeltaTime = this.lastPullDeltaTime;
+    const prevLastKnownServerUrl = this.lastKnownServerUrl;
+    const prevClientBaseUrl = this.client.getBaseUrl();
+    const prevClientToken = this.client.getDeviceToken();
+
+    const restoreStringKey = (key: string, prevValue: string | undefined) => {
+      if (prevValue !== undefined) {
+        AppStorage.setString(key, prevValue);
+      } else {
+        AppStorage.remove(key);
+      }
+    };
+
+    const restorePreviousServerBinding = () => {
+      if (prevServerUrl !== undefined) {
+        AppStorage.setString(StorageKeys.SYNC_SERVER_URL, prevServerUrl);
+      } else {
+        AppStorage.setString(StorageKeys.SYNC_SERVER_URL, '');
+      }
+      restoreStringKey('sync.server_url_backup', prevServerUrlBackup);
+      this.lastKnownServerUrl = prevLastKnownServerUrl;
+      this.client.setBaseUrl(prevServerUrl || prevLastKnownServerUrl || prevClientBaseUrl || '');
+    };
+
+    const restoreFullPreviousSession = () => {
+      restorePreviousServerBinding();
+      restoreStringKey(StorageKeys.SYNC_DEVICE_TOKEN, prevDeviceToken);
+      restoreStringKey(StorageKeys.SYNC_DEVICE_ID, prevDeviceId);
+      restoreStringKey(StorageKeys.SYNC_PROFILE_ID, prevProfileId);
+      restoreStringKey(StorageKeys.SYNC_PROFILE_NAME, prevProfileName);
+      if (prevIsEnabled !== undefined) {
+        AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, prevIsEnabled);
+      } else {
+        AppStorage.remove(StorageKeys.SYNC_IS_ENABLED);
+      }
+      AppStorage.setSyncPaused(prevIsPaused);
+      if (prevTargetCursor > 0) {
+        AppStorage.setProfileLastSyncTimestamp(targetCursorId, prevTargetCursor);
+      } else {
+        AppStorage.clearProfileLastSyncTimestamp(targetCursorId);
+      }
+      this.lastPullDeltaTime = prevLastPullDeltaTime;
+      this.client.setDeviceToken(prevClientToken);
+      MalAuthService.handleSyncScopeChanged();
+      MalSyncService.handleSyncScopeChanged();
+      this.ensureClientConfigured();
+    };
+
+    try {
+      this.persistServerUrl(cleanUrl);
+      this.client.setDeviceToken(cleanToken);
+      AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, cleanToken);
+      if (deviceId) {
+        AppStorage.setString(StorageKeys.SYNC_DEVICE_ID, deviceId);
+      } else {
+        AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
+      }
+      if (profileId) {
+        AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, profileId);
+      } else {
+        AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
+      }
+      if (profileName) {
+        AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, profileName);
+      } else {
+        AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
+      }
+      AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
+      AppStorage.setSyncPaused(false);
+      this.isAutoSyncSuppressed = false;
+      this.isErrorDismissed = false;
+      this.lastError = null;
+      this.lastErrorKind = null;
+      this.lastPullDeltaTime = 0;
+      this.resetLastSyncTimestamp(profileId);
+      MalAuthService.handleSyncScopeChanged();
+      MalSyncService.handleSyncScopeChanged();
+
+      // Initial full sync (allowNestedSync = true because this method owns myGen)
+      const syncRes = await this.performFullSync(0, true, { manual: true });
+      if (this.syncGeneration !== myGen) {
+        return { ok: false, message: 'Connessione annullata' };
+      }
+
+      if (!syncRes.ok) {
+        const errKind = syncRes.errorKind || classifySyncError(syncRes.error, syncRes.status);
+        if (errKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status)) {
+          restorePreviousServerBinding();
+          AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
+          AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
+          AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
+          AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
+          AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, false);
+          this.client.setDeviceToken(undefined);
+          this.ensureClientConfigured();
+          MalAuthService.handleSyncScopeChanged();
+          MalSyncService.handleSyncScopeChanged();
+          this.isSyncing = false;
+          this.lastError = syncRes.error || 'Autenticazione fallita';
+          this.lastErrorKind = 'auth';
+          this.notify();
+          return {
+            ok: false,
+            message: this.lastError,
+            errorKind: 'auth',
+            isProxyBlocked: false,
+          };
+        }
+
+        // Non-auth failure (e.g. proxy_blocked / 500 / offline): preserve credentials (AGENTS.md §1.8),
+        // but report the initial sync failure accurately instead of silently returning { ok: true }.
+        const baseError = syncRes.error || 'Sincronizzazione iniziale fallita';
+        this.isSyncing = false;
+        this.notify();
+        return {
+          ok: false,
+          message: `${baseError} (credenziali salvate localmente; la sincronizzazione iniziale verrà ritentata)`,
+          errorKind: errKind,
+          isProxyBlocked: errKind === 'proxy_blocked',
+        };
+      }
+
+      this.isSyncing = false;
+      this.notify();
+      return { ok: true };
+    } catch (err: any) {
+      if (this.syncGeneration !== myGen) {
+        return { ok: false, message: 'Connessione annullata' };
+      }
+      restoreFullPreviousSession();
+      this.isSyncing = false;
+      const errKind = classifySyncError(err, typeof err?.status === 'number' ? err.status : undefined);
+      this.lastError = err?.message || 'Connessione al server fallita';
+      this.lastErrorKind = errKind;
+      this.notify();
+      return {
+        ok: false,
+        message: this.lastError || undefined,
+        errorKind: errKind,
+        isProxyBlocked: errKind === 'proxy_blocked',
+      };
+    } finally {
+      if (this.syncGeneration === myGen) {
+        this.ensureClientConfigured();
+      }
+    }
+  }
+
   /**
    * Prepares connection from a scanned QR code or deep link.
    * Exchanges the ephemeral QR token for a device token and fetches available profiles
@@ -737,12 +693,15 @@ class SyncManagerClass {
     }
 
     const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
-    this.persistServerUrl(cleanUrl);
-
     const isExplicitQr = rawToken.trim().startsWith('qr_');
+    const tempClient = new KuroSyncClient({ baseUrl: cleanUrl });
+    const handshakeGen = this.syncGeneration;
+    const ownsBusyState = !this.isSyncing;
 
     try {
-      this.isSyncing = true;
+      if (ownsBusyState) {
+        this.isSyncing = true;
+      }
       this.lastError = null;
       this.notify();
 
@@ -751,21 +710,27 @@ class SyncManagerClass {
       let activeProfileId = explicitProfileId;
 
       try {
-        const exchangeRes = await this.client.exchangeToken({
+        const exchangeRes = await tempClient.exchangeToken({
           token: finalToken,
           deviceName: getDeviceName(),
           deviceType: 'mobile',
           platform: 'android',
         });
+        if (this.syncGeneration !== handshakeGen) {
+          return { ok: false, message: 'Scansione QR annullata' };
+        }
         if (exchangeRes.ok && exchangeRes.deviceToken) {
           finalToken = exchangeRes.deviceToken;
           activeDeviceId = exchangeRes.deviceId;
-          this.client.setDeviceToken(finalToken);
+          tempClient.setDeviceToken(finalToken);
           if (exchangeRes.profileId) {
             activeProfileId = exchangeRes.profileId;
           }
         }
       } catch (err: any) {
+        if (this.syncGeneration !== handshakeGen) {
+          return { ok: false, message: 'Scansione QR annullata' };
+        }
         const status = err?.status;
         const msg = String(err?.message || '').toLowerCase();
         const isExpiredOrConsumed =
@@ -778,7 +743,9 @@ class SyncManagerClass {
           (status === 404 && isExplicitQr);
 
         if (isExpiredOrConsumed) {
-          this.isSyncing = false;
+          if (ownsBusyState) {
+            this.isSyncing = false;
+          }
           this.lastError =
             'Il codice QR è scaduto o è già stato utilizzato. Generane uno nuovo dalla console Web.';
           this.notify();
@@ -790,7 +757,9 @@ class SyncManagerClass {
         }
 
         if (isExplicitQr) {
-          this.isSyncing = false;
+          if (ownsBusyState) {
+            this.isSyncing = false;
+          }
           this.lastError = err?.message || 'Scambio token QR fallito';
           this.notify();
           return {
@@ -799,22 +768,38 @@ class SyncManagerClass {
           };
         }
         // Direct device token fallback
-        this.client.setDeviceToken(finalToken);
+        tempClient.setDeviceToken(finalToken);
+      }
+
+      if (!isExplicitQr && !tempClient.getDeviceToken()) {
+        tempClient.setDeviceToken(finalToken);
       }
 
       // Fetch profile list from server using authenticated device token
       let profiles: ProfileItem[] = [];
       try {
-        profiles = await this.client.listProfiles();
+        profiles = await tempClient.listProfiles();
       } catch {
         // Fallback
+      }
+
+      if (this.syncGeneration !== handshakeGen) {
+        return { ok: false, message: 'Scansione QR annullata' };
       }
 
       if (profiles.length === 0) {
         profiles = [{ id: activeProfileId || 'default', name: 'Principale', avatarColor: '#E50914' }];
       }
 
-      this.isSyncing = false;
+      // Persist server URL only after handshake succeeds and only when no active session exists
+      // so failed scans or canceled switches never corrupt SYNC_SERVER_URL or the active client.
+      if (!this.isConnected()) {
+        this.persistServerUrl(cleanUrl);
+      }
+
+      if (ownsBusyState) {
+        this.isSyncing = false;
+      }
       this.notify();
 
       return {
@@ -826,11 +811,15 @@ class SyncManagerClass {
         profiles,
       };
     } catch (err: any) {
-      this.ensureClientConfigured();
-      this.isSyncing = false;
-      this.lastError = err?.message || 'Errore durante la scansione QR';
-      this.notify();
-      return { ok: false, message: this.lastError || undefined };
+      if (this.syncGeneration === handshakeGen) {
+        this.ensureClientConfigured();
+        if (ownsBusyState) {
+          this.isSyncing = false;
+        }
+        this.lastError = err?.message || 'Errore durante la scansione QR';
+        this.notify();
+      }
+      return { ok: false, message: err?.message || 'Errore durante la scansione QR' };
     }
   }
 
@@ -843,24 +832,29 @@ class SyncManagerClass {
     deviceId?: string;
     profileId: string;
     profileName?: string;
-  }): Promise<{ ok: boolean; message?: string }> {
+  }): Promise<{ ok: boolean; message?: string; errorKind?: SyncErrorKind; isProxyBlocked?: boolean }> {
     const { serverUrl, deviceToken, deviceId, profileId, profileName } = params;
     const cleanUrl = serverUrl?.trim().replace(/\/+$/, '');
-    if (!cleanUrl || !deviceToken || !profileId) {
+    const cleanToken = deviceToken?.trim();
+    const cleanProfileId = profileId?.trim();
+    if (!cleanUrl || !cleanToken || !cleanProfileId) {
       return { ok: false, message: 'Parametri di connessione non validi' };
     }
 
-    this.persistServerUrl(cleanUrl);
-    this.client.setDeviceToken(deviceToken);
+    const tempClient = new KuroSyncClient({ baseUrl: cleanUrl, deviceToken: cleanToken });
+    const handshakeGen = this.syncGeneration;
+    const ownsBusyState = !this.isSyncing;
 
     try {
-      this.isSyncing = true;
+      if (ownsBusyState) {
+        this.isSyncing = true;
+      }
       this.lastError = null;
       this.notify();
 
       let activeName = profileName || 'Principale';
       try {
-        const switchRes = await this.client.switchProfile(profileId);
+        const switchRes = await tempClient.switchProfile(cleanProfileId);
         if (switchRes.profile?.name) {
           activeName = switchRes.profile.name;
         }
@@ -868,53 +862,38 @@ class SyncManagerClass {
         // Non-blocking: profile may already be active or single-profile instance
       }
 
-      AppStorage.setString(StorageKeys.SYNC_SERVER_URL, cleanUrl);
-      AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, deviceToken);
-      if (deviceId) {
-        AppStorage.setString(StorageKeys.SYNC_DEVICE_ID, deviceId);
-      }
-      AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, profileId);
-      AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeName);
-      AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
-      AppStorage.setSyncPaused(false);
-      this.isAutoSyncSuppressed = false;
-      this.isErrorDismissed = false;
-      this.lastErrorKind = null;
-      this.resetLastSyncTimestamp(profileId);
-      MalAuthService.handleSyncScopeChanged();
-      MalSyncService.handleSyncScopeChanged();
-
-      // Trigger initial full sync
-      const syncRes = await this.performFullSync(0, true, { manual: true });
-      if (!syncRes.ok && (syncRes.errorKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status))) {
-        AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
-        AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
-        AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
-        AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
-        AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, false);
-        this.client.setDeviceToken(undefined);
-        MalAuthService.handleSyncScopeChanged();
-        MalSyncService.handleSyncScopeChanged();
-        this.isSyncing = false;
-        this.lastError = syncRes.error || 'Autenticazione fallita';
-        this.lastErrorKind = 'auth';
-        this.notify();
-        return { ok: false, message: this.lastError };
+      if (this.syncGeneration !== handshakeGen) {
+        return { ok: false, message: 'Connessione annullata' };
       }
 
-      this.isSyncing = false;
-      this.notify();
-      return { ok: true };
+      return await this.persistSessionAndBootstrap({
+        serverUrl: cleanUrl,
+        deviceToken: cleanToken,
+        deviceId,
+        profileId: cleanProfileId,
+        profileName: activeName,
+        expectedGeneration: handshakeGen,
+      });
     } catch (err: any) {
-      this.ensureClientConfigured();
-      this.isSyncing = false;
-      this.lastError = err?.message || 'Finalizzazione connessione fallita';
-      this.notify();
-      return { ok: false, message: this.lastError || undefined };
+      if (this.syncGeneration === handshakeGen) {
+        this.ensureClientConfigured();
+        if (ownsBusyState) {
+          this.isSyncing = false;
+        }
+        this.lastError = err?.message || 'Finalizzazione connessione fallita';
+        this.notify();
+      }
+      return { ok: false, message: err?.message || 'Finalizzazione connessione fallita' };
     }
   }
 
-  async connectFromDeepLink(deepLink: string): Promise<{ ok: boolean; isExpiredQr?: boolean; message?: string }> {
+  async connectFromDeepLink(deepLink: string): Promise<{
+    ok: boolean;
+    isExpiredQr?: boolean;
+    message?: string;
+    errorKind?: SyncErrorKind;
+    isProxyBlocked?: boolean;
+  }> {
     const parsed = parseKuroSyncDeepLink(deepLink);
     if (!parsed || !parsed.token) {
       return { ok: false, message: 'URL o token non validi nel deep-link di KuroSync' };
@@ -940,7 +919,13 @@ class SyncManagerClass {
     token: string,
     profileId?: string,
     profileName?: string
-  ): Promise<{ ok: boolean; isExpiredQr?: boolean; message?: string }> {
+  ): Promise<{
+    ok: boolean;
+    isExpiredQr?: boolean;
+    message?: string;
+    errorKind?: SyncErrorKind;
+    isProxyBlocked?: boolean;
+  }> {
     if (!token || !token.trim()) {
       return { ok: false, message: 'Token non valido o vuoto' };
     }
@@ -949,11 +934,15 @@ class SyncManagerClass {
     if (!cleanUrl) {
       return { ok: false, message: 'URL del server KuroSync non specificato' };
     }
-    this.persistServerUrl(cleanUrl);
-    this.client.setDeviceToken(token.trim());
+
+    const tempClient = new KuroSyncClient({ baseUrl: cleanUrl });
+    const handshakeGen = this.syncGeneration;
+    const ownsBusyState = !this.isSyncing;
 
     try {
-      this.isSyncing = true;
+      if (ownsBusyState) {
+        this.isSyncing = true;
+      }
       this.lastError = null;
       this.notify();
 
@@ -966,21 +955,27 @@ class SyncManagerClass {
       const isExplicitQr = finalToken.startsWith('qr_');
 
       try {
-        const exchangeRes = await this.client.exchangeToken({
+        const exchangeRes = await tempClient.exchangeToken({
           token: finalToken,
           deviceName: getDeviceName(),
           deviceType: 'mobile',
           platform: 'android',
         });
+        if (this.syncGeneration !== handshakeGen) {
+          return { ok: false, message: 'Connessione annullata' };
+        }
         if (exchangeRes.ok && exchangeRes.deviceToken) {
           finalToken = exchangeRes.deviceToken;
           activeDeviceId = exchangeRes.deviceId;
-          this.client.setDeviceToken(finalToken);
+          tempClient.setDeviceToken(finalToken);
           if (exchangeRes.profileId) {
             activeProfileId = exchangeRes.profileId;
           }
         }
       } catch (err: any) {
+        if (this.syncGeneration !== handshakeGen) {
+          return { ok: false, message: 'Connessione annullata' };
+        }
         const status = err?.status;
         const msg = String(err?.message || '').toLowerCase();
         const isExpiredOrConsumed =
@@ -993,7 +988,9 @@ class SyncManagerClass {
           (status === 404 && isExplicitQr);
 
         if (isExpiredOrConsumed) {
-          this.isSyncing = false;
+          if (ownsBusyState) {
+            this.isSyncing = false;
+          }
           this.lastError =
             'Il codice QR è scaduto o è già stato utilizzato. Generane uno nuovo dalla console Web.';
           this.notify();
@@ -1006,7 +1003,9 @@ class SyncManagerClass {
 
         // If this was an explicit QR token and exchange failed, do not proceed as direct device token
         if (isExplicitQr) {
-          this.isSyncing = false;
+          if (ownsBusyState) {
+            this.isSyncing = false;
+          }
           this.lastError = err?.message || 'Scambio token QR fallito';
           this.notify();
           return {
@@ -1015,14 +1014,23 @@ class SyncManagerClass {
           };
         }
         // If exchange fails for other reasons and not a qr_ token, it may already be a direct deviceToken. Keep it.
+        tempClient.setDeviceToken(finalToken);
+      }
+
+      if (!isExplicitQr && !tempClient.getDeviceToken()) {
+        tempClient.setDeviceToken(finalToken);
       }
 
       // Fetch profile list to verify and retrieve profile name
       let profiles: ProfileItem[] = [];
       try {
-        profiles = await this.client.listProfiles();
+        profiles = await tempClient.listProfiles();
       } catch {
         // Non-blocking
+      }
+
+      if (this.syncGeneration !== handshakeGen) {
+        return { ok: false, message: 'Connessione annullata' };
       }
 
       if (profiles.length > 0) {
@@ -1035,46 +1043,24 @@ class SyncManagerClass {
         }
       }
 
-      AppStorage.setString(StorageKeys.SYNC_SERVER_URL, cleanUrl);
-      AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, finalToken);
-      if (activeDeviceId) AppStorage.setString(StorageKeys.SYNC_DEVICE_ID, activeDeviceId);
-      if (activeProfileId) AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, activeProfileId);
-      if (activeProfileName) AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeProfileName);
-      AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
-      AppStorage.setSyncPaused(false);
-      this.isAutoSyncSuppressed = false;
-      this.isErrorDismissed = false;
-      this.lastErrorKind = null;
-      this.resetLastSyncTimestamp(activeProfileId);
-      MalAuthService.handleSyncScopeChanged();
-      MalSyncService.handleSyncScopeChanged();
-
-      // Trigger initial full sync
-      const syncRes = await this.performFullSync(0, true, { manual: true });
-      if (!syncRes.ok && (syncRes.errorKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status))) {
-        AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
-        AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
-        AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
-        AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
-        AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, false);
-        this.client.setDeviceToken(undefined);
-        MalAuthService.handleSyncScopeChanged();
-        MalSyncService.handleSyncScopeChanged();
-        this.isSyncing = false;
-        this.lastError = syncRes.error || 'Autenticazione fallita';
-        this.lastErrorKind = 'auth';
-        this.notify();
-        return { ok: false, message: this.lastError };
-      }
-
-      this.isSyncing = false;
-      this.notify();
-      return { ok: true };
+      return await this.persistSessionAndBootstrap({
+        serverUrl: cleanUrl,
+        deviceToken: finalToken,
+        deviceId: activeDeviceId,
+        profileId: activeProfileId,
+        profileName: activeProfileName,
+        expectedGeneration: handshakeGen,
+      });
     } catch (err: any) {
-      this.isSyncing = false;
-      this.lastError = err?.message || 'Connessione al server fallita';
-      this.notify();
-      return { ok: false, message: this.lastError || undefined };
+      if (this.syncGeneration === handshakeGen) {
+        this.ensureClientConfigured();
+        if (ownsBusyState) {
+          this.isSyncing = false;
+        }
+        this.lastError = err?.message || 'Connessione al server fallita';
+        this.notify();
+      }
+      return { ok: false, message: err?.message || 'Connessione al server fallita' };
     }
   }
 
@@ -1089,8 +1075,8 @@ class SyncManagerClass {
     if (!password || !password.trim()) {
       throw new Error('La master password è richiesta');
     }
-    this.persistServerUrl(cleanUrl);
-    return this.client.listProfilesWithPassword(password.trim());
+    const tempClient = new KuroSyncClient({ baseUrl: cleanUrl });
+    return tempClient.listProfilesWithPassword(password.trim());
   }
 
   /**
@@ -1101,7 +1087,7 @@ class SyncManagerClass {
     password: string;
     profileId: string;
     profileName?: string;
-  }): Promise<{ ok: boolean; message?: string }> {
+  }): Promise<{ ok: boolean; message?: string; errorKind?: SyncErrorKind; isProxyBlocked?: boolean }> {
     const { serverUrl, password, profileId, profileName } = params;
     const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
     if (!cleanUrl) {
@@ -1114,21 +1100,28 @@ class SyncManagerClass {
       return { ok: false, message: 'Il profilo è richiesto' };
     }
 
-    this.persistServerUrl(cleanUrl);
-    this.client.setDeviceToken(undefined);
+    const tempClient = new KuroSyncClient({ baseUrl: cleanUrl });
+    const handshakeGen = this.syncGeneration;
+    const ownsBusyState = !this.isSyncing;
 
     try {
-      this.isSyncing = true;
+      if (ownsBusyState) {
+        this.isSyncing = true;
+      }
       this.lastError = null;
       this.notify();
 
-      const loginRes = await this.client.loginDevice({
+      const loginRes = await tempClient.loginDevice({
         password: password.trim(),
         profileId,
         deviceName: getDeviceName(),
         deviceType: 'mobile',
         platform: 'android',
       });
+
+      if (this.syncGeneration !== handshakeGen) {
+        return { ok: false, message: 'Connessione annullata' };
+      }
 
       const token = loginRes.deviceToken;
       if (!token) {
@@ -1138,50 +1131,24 @@ class SyncManagerClass {
       const activeProfileId = loginRes.profile?.id || profileId;
       const activeProfileName = loginRes.profile?.name || profileName || 'Principale';
 
-      AppStorage.setString(StorageKeys.SYNC_SERVER_URL, cleanUrl);
-      AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, token);
-      if (loginRes.deviceId) {
-        AppStorage.setString(StorageKeys.SYNC_DEVICE_ID, loginRes.deviceId);
-      }
-      AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, activeProfileId);
-      AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeProfileName);
-      AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
-      AppStorage.setSyncPaused(false);
-      this.isAutoSyncSuppressed = false;
-      this.isErrorDismissed = false;
-      this.lastErrorKind = null;
-      this.resetLastSyncTimestamp(activeProfileId);
-      MalAuthService.handleSyncScopeChanged();
-      MalSyncService.handleSyncScopeChanged();
-
-      this.client.setDeviceToken(token);
-
-      // Initial full sync with pullDelta(0)
-      const syncRes = await this.performFullSync(0, true, { manual: true });
-      if (!syncRes.ok && (syncRes.errorKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status))) {
-        AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
-        AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
-        AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
-        AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
-        AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, false);
-        this.client.setDeviceToken(undefined);
-        MalAuthService.handleSyncScopeChanged();
-        MalSyncService.handleSyncScopeChanged();
-        this.isSyncing = false;
-        this.lastError = syncRes.error || 'Autenticazione fallita';
-        this.lastErrorKind = 'auth';
-        this.notify();
-        return { ok: false, message: this.lastError };
-      }
-
-      this.isSyncing = false;
-      this.notify();
-      return { ok: true };
+      return await this.persistSessionAndBootstrap({
+        serverUrl: cleanUrl,
+        deviceToken: token,
+        deviceId: loginRes.deviceId,
+        profileId: activeProfileId,
+        profileName: activeProfileName,
+        expectedGeneration: handshakeGen,
+      });
     } catch (err: any) {
-      this.isSyncing = false;
-      this.lastError = err?.message || 'Autenticazione fallita';
-      this.notify();
-      return { ok: false, message: this.lastError || undefined };
+      if (this.syncGeneration === handshakeGen) {
+        this.ensureClientConfigured();
+        if (ownsBusyState) {
+          this.isSyncing = false;
+        }
+        this.lastError = err?.message || 'Autenticazione fallita';
+        this.notify();
+      }
+      return { ok: false, message: err?.message || 'Autenticazione fallita' };
     }
   }
 
@@ -1189,7 +1156,13 @@ class SyncManagerClass {
     serverUrl: string,
     password: string,
     profileId?: string
-  ): Promise<{ ok: boolean; profile?: any; message?: string }> {
+  ): Promise<{
+    ok: boolean;
+    profile?: any;
+    message?: string;
+    errorKind?: SyncErrorKind;
+    isProxyBlocked?: boolean;
+  }> {
     if (!password || !password.trim()) {
       return { ok: false, message: 'La master password è richiesta' };
     }
@@ -1198,11 +1171,15 @@ class SyncManagerClass {
     if (!cleanUrl) {
       return { ok: false, message: "L'URL del server KuroSync è richiesto" };
     }
-    this.persistServerUrl(cleanUrl);
-    this.client.setDeviceToken(undefined);
+
+    const tempClient = new KuroSyncClient({ baseUrl: cleanUrl });
+    const handshakeGen = this.syncGeneration;
+    const ownsBusyState = !this.isSyncing;
 
     try {
-      this.isSyncing = true;
+      if (ownsBusyState) {
+        this.isSyncing = true;
+      }
       this.lastError = null;
       this.notify();
 
@@ -1212,7 +1189,7 @@ class SyncManagerClass {
       // If no profileId was specified, fetch profiles first
       if (!targetProfileId) {
         try {
-          const profiles = await this.client.listProfilesWithPassword(password.trim());
+          const profiles = await tempClient.listProfilesWithPassword(password.trim());
           if (profiles && profiles.length > 0) {
             targetProfileId = profiles[0].id;
             targetProfileName = profiles[0].name;
@@ -1222,9 +1199,13 @@ class SyncManagerClass {
         }
       }
 
+      if (this.syncGeneration !== handshakeGen) {
+        return { ok: false, message: 'Connessione annullata' };
+      }
+
       let loginRes: any;
       if (targetProfileId) {
-        loginRes = await this.client.loginDevice({
+        loginRes = await tempClient.loginDevice({
           password: password.trim(),
           profileId: targetProfileId,
           deviceName: getDeviceName(),
@@ -1232,7 +1213,11 @@ class SyncManagerClass {
           platform: 'android',
         });
       } else {
-        loginRes = await this.client.loginWithPassword(password.trim());
+        loginRes = await tempClient.loginWithPassword(password.trim());
+      }
+
+      if (this.syncGeneration !== handshakeGen) {
+        return { ok: false, message: 'Connessione annullata' };
       }
 
       const token = loginRes.deviceToken || loginRes.token;
@@ -1243,88 +1228,103 @@ class SyncManagerClass {
       const activeProfileId = loginRes.profile?.id || loginRes.profileId || targetProfileId;
       const activeProfileName = loginRes.profile?.name || targetProfileName;
 
-      AppStorage.setString(StorageKeys.SYNC_SERVER_URL, cleanUrl);
-      AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, token);
-      if (loginRes.deviceId) AppStorage.setString(StorageKeys.SYNC_DEVICE_ID, loginRes.deviceId);
-      if (activeProfileId) AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, activeProfileId);
-      if (activeProfileName) AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeProfileName);
-      AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, true);
-      AppStorage.setSyncPaused(false);
-      this.isAutoSyncSuppressed = false;
-      this.isErrorDismissed = false;
-      this.lastErrorKind = null;
-      this.resetLastSyncTimestamp(activeProfileId);
-      MalAuthService.handleSyncScopeChanged();
-      MalSyncService.handleSyncScopeChanged();
+      const bootstrapRes = await this.persistSessionAndBootstrap({
+        serverUrl: cleanUrl,
+        deviceToken: token,
+        deviceId: loginRes.deviceId,
+        profileId: activeProfileId,
+        profileName: activeProfileName,
+        expectedGeneration: handshakeGen,
+      });
 
-      this.client.setDeviceToken(token);
-
-      // Initial full sync
-      const syncRes = await this.performFullSync(0, true, { manual: true });
-      if (!syncRes.ok && (syncRes.errorKind === 'auth' || isSyncAuthError(syncRes.error, syncRes.status))) {
-        AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
-        AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
-        AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
-        AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
-        AppStorage.setBoolean(StorageKeys.SYNC_IS_ENABLED, false);
-        this.client.setDeviceToken(undefined);
-        MalAuthService.handleSyncScopeChanged();
-        MalSyncService.handleSyncScopeChanged();
-        this.isSyncing = false;
-        this.lastError = syncRes.error || 'Autenticazione fallita';
-        this.lastErrorKind = 'auth';
-        this.notify();
-        return { ok: false, message: this.lastError };
+      if (!bootstrapRes.ok) {
+        return bootstrapRes;
       }
 
-      this.isSyncing = false;
-      this.notify();
       return { ok: true, profile: loginRes.profile };
     } catch (err: any) {
-      this.isSyncing = false;
-      this.lastError = err?.message || 'Autenticazione fallita';
-      this.notify();
-      return { ok: false, message: this.lastError || undefined };
+      if (this.syncGeneration === handshakeGen) {
+        this.ensureClientConfigured();
+        if (ownsBusyState) {
+          this.isSyncing = false;
+        }
+        this.lastError = err?.message || 'Autenticazione fallita';
+        this.notify();
+      }
+      return { ok: false, message: err?.message || 'Autenticazione fallita' };
     }
   }
 
   async disconnect(): Promise<void> {
-    try {
-      this.ensureClientConfigured();
-      if (this.client.getDeviceToken()) {
-        await this.client.logout();
-      }
-    } catch {
-      // Invalida credenziali locali anche se offline o token già revocato
-    } finally {
-      const disconnectingProfileId = AppStorage.getString(StorageKeys.SYNC_PROFILE_ID)?.trim();
-      if (disconnectingProfileId) {
-        clearSyncedMalProfileData(disconnectingProfileId);
-      }
-      this.cancelAutoSync();
-      this.stopPeriodicSync();
-      AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
-      AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
-      AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
-      AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
-      this.resetLastSyncTimestamp();
-      AppStorage.clearKnownTombstones();
-      AppStorage.remove(StorageKeys.SYNC_LAST_TIME);
-      AppStorage.remove(StorageKeys.SYNC_IS_ENABLED);
-      AppStorage.remove(StorageKeys.SYNC_IS_PAUSED);
-      AppStorage.remove('sync.master_password');
-      AppStorage.clearPendingSyncMutations();
-      AppStorage.clearPendingSyncDeletions();
+    const myGen = ++this.syncGeneration;
+    this.cancelAutoSync();
+    this.stopPeriodicSync();
+    this.ensureClientConfigured();
 
+    const disconnectingProfileId = AppStorage.getString(StorageKeys.SYNC_PROFILE_ID)?.trim();
+    const oldToken = this.client.getDeviceToken()?.trim();
+    const oldBaseUrl = this.client.getBaseUrl();
+    const usingDisposableClient = Boolean(oldToken && this.client instanceof KuroSyncClient);
+    const logoutClient = oldToken
+      ? usingDisposableClient
+        ? new KuroSyncClient({ baseUrl: oldBaseUrl, deviceToken: oldToken })
+        : this.client
+      : null;
+
+    // Clear local session and in-memory state immediately so no concurrent login/sync
+    // can be clobbered when logout() resolves late or while offline.
+    if (disconnectingProfileId) {
+      clearSyncedMalProfileData(disconnectingProfileId);
+    }
+    this.cancelAutoSync();
+    this.stopPeriodicSync();
+    AppStorage.remove(StorageKeys.SYNC_DEVICE_TOKEN);
+    AppStorage.remove(StorageKeys.SYNC_DEVICE_ID);
+    AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
+    AppStorage.remove(StorageKeys.SYNC_PROFILE_NAME);
+    this.resetLastSyncTimestamp(disconnectingProfileId);
+    AppStorage.clearKnownTombstones();
+    AppStorage.remove(StorageKeys.SYNC_LAST_TIME);
+    AppStorage.remove(StorageKeys.SYNC_IS_ENABLED);
+    AppStorage.remove(StorageKeys.SYNC_IS_PAUSED);
+    AppStorage.remove('sync.master_password');
+    AppStorage.clearPendingSyncMutations();
+    AppStorage.clearPendingSyncDeletions();
+
+    this.pendingPlaybackPayload = null;
+    this.lastPlaybackPushTime = 0;
+    this.lastPlaybackPos = 0;
+    this.lastPullDeltaTime = 0;
+    this.lastSwitchStatus = undefined;
+    this.lastSwitchErrorKind = null;
+    this.lastSwitchError = null;
+
+    if (!logoutClient || usingDisposableClient) {
       this.client.setDeviceToken(undefined);
-      this.lastError = null;
-      this.lastErrorKind = null;
-      this.isErrorDismissed = false;
-      this.isAutoSyncSuppressed = false;
-      this.isSyncing = false;
-      MalAuthService.handleSyncScopeChanged();
-      MalSyncService.handleSyncScopeChanged();
-      this.notify();
+    }
+    this.lastError = null;
+    this.lastErrorKind = null;
+    this.isErrorDismissed = false;
+    this.isAutoSyncSuppressed = false;
+    this.isSyncing = false;
+    MalAuthService.handleSyncScopeChanged();
+    MalSyncService.handleSyncScopeChanged();
+    this.notify();
+
+    if (logoutClient) {
+      try {
+        await logoutClient.logout();
+      } catch {
+        // Invalida credenziali locali anche se offline o token già revocato
+      } finally {
+        if (
+          !usingDisposableClient &&
+          this.syncGeneration === myGen &&
+          this.client === logoutClient
+        ) {
+          this.client.setDeviceToken(undefined);
+        }
+      }
     }
   }
 
@@ -1440,7 +1440,16 @@ class SyncManagerClass {
   async switchProfile(profileId: string, profileName?: string): Promise<boolean> {
     if (!this.isConnected() || !profileId) return false;
 
+    if (this.isSyncing) {
+      this.lastSwitchStatus = undefined;
+      this.lastSwitchErrorKind = 'network';
+      this.lastSwitchError = 'Sincronizzazione in corso. Riprova tra qualche istante.';
+      return false;
+    }
+
     this.ensureClientConfigured();
+    const oldProfileId = AppStorage.getString(StorageKeys.SYNC_PROFILE_ID)?.trim() || '';
+    const myGen = ++this.syncGeneration;
 
     try {
       this.isSyncing = true;
@@ -1449,59 +1458,74 @@ class SyncManagerClass {
       this.isErrorDismissed = false;
       this.lastSwitchStatus = undefined;
       this.lastSwitchErrorKind = null;
+      this.lastSwitchError = null;
       this.notify();
 
       this.cancelAutoSync();
 
-      // Best-effort flush of pending changes for the previous profile before switching
+      // Mandatory pre-switch flush of pending changes for the previous profile (Decision #5):
+      // if pushDelta fails, block the switch and preserve offline pending mutations/deletions.
       if (this.pendingPlaybackPayload) {
         this.commitPlaybackPayload();
       }
       const prevPendingDeletions = AppStorage.getPendingSyncDeletions();
       const prevPendingMutations = AppStorage.getPendingSyncMutations();
       if (prevPendingDeletions.length > 0 || Object.keys(prevPendingMutations).length > 0) {
-        try {
-          const prevSupportsMalAuth = AppStorage.getSyncServerSupportsMalAuth();
-          const preSwitchPayload = sanitizePushPayload(
-            {
-              ...prevPendingMutations,
-              deletions: prevPendingDeletions,
-            },
-            prevSupportsMalAuth
-          );
-          if (
-            Array.isArray(prevPendingMutations.searchHistory) ||
-            prevPendingDeletions.some((d) => d.type === 'search_history')
-          ) {
-            preSwitchPayload.searchHistory = AppStorage.getSearchHistory();
-          }
-          const hasPreSwitchData = Boolean(
-            (preSwitchPayload.favorites && preSwitchPayload.favorites.length > 0) ||
-              (preSwitchPayload.continueWatching && preSwitchPayload.continueWatching.length > 0) ||
-              (preSwitchPayload.watchHistory && preSwitchPayload.watchHistory.length > 0) ||
-              (preSwitchPayload.watchProgress && preSwitchPayload.watchProgress.length > 0) ||
-              (preSwitchPayload.sharedSettings && Object.keys(preSwitchPayload.sharedSettings).length > 0) ||
-              (preSwitchPayload.searchHistory && preSwitchPayload.searchHistory.length > 0) ||
-              preSwitchPayload.malAuth ||
-              (preSwitchPayload.deletions && preSwitchPayload.deletions.length > 0)
-          );
-          if (hasPreSwitchData) {
-            await this.client.pushDelta(preSwitchPayload);
-            AppStorage.removePendingSyncDeletions(preSwitchPayload.deletions || []);
-            AppStorage.removePendingSyncMutations(preSwitchPayload);
-          }
-        } catch {
-          // Non-blocking: continue switching profile safely
+        const prevSupportsMalAuth = AppStorage.getSyncServerSupportsMalAuth();
+        const preSwitchPayload = sanitizePushPayload(
+          {
+            ...prevPendingMutations,
+            deletions: prevPendingDeletions,
+          },
+          prevSupportsMalAuth
+        );
+        if (
+          Array.isArray(prevPendingMutations.searchHistory) ||
+          prevPendingDeletions.some((d) => d.type === 'search_history')
+        ) {
+          preSwitchPayload.searchHistory = AppStorage.getSearchHistory();
         }
+        if (hasDeltaPushContent(preSwitchPayload)) {
+          await this.client.pushDelta(preSwitchPayload);
+          if (this.syncGeneration !== myGen) {
+            return false;
+          }
+          AppStorage.removePendingSyncDeletions(preSwitchPayload.deletions || []);
+          AppStorage.removePendingSyncMutations(preSwitchPayload);
+        }
+      }
+
+      if (this.syncGeneration !== myGen) {
+        return false;
       }
 
       // 1. Switch device binding on backend (POST /api/auth/switch-profile)
       const switchRes = await this.client.switchProfile(profileId);
+      if (this.syncGeneration !== myGen) {
+        return false;
+      }
       const activeName = profileName || switchRes.profile?.name || 'Profilo';
 
-      // 2. Perform complete pull (since = 0) to load fresh state for the new profile
-      // Safe order: pull BEFORE clearing/mutating local MMKV state so that network failures do not corrupt data
-      const pullRes = await this.client.pullDelta(0);
+      // 2. Perform complete pull (since = 0) to load fresh state for the new profile.
+      // Safe order: pull BEFORE clearing/mutating local MMKV state; if pull fails,
+      // perform best-effort rollback to oldProfileId and surface the original error.
+      let pullRes;
+      try {
+        pullRes = await this.client.pullDelta(0);
+      } catch (pullErr) {
+        if (this.syncGeneration === myGen && oldProfileId && oldProfileId !== profileId) {
+          try {
+            await this.client.switchProfile(oldProfileId);
+          } catch {
+            // Best-effort rollback only; surface original pullErr
+          }
+        }
+        throw pullErr;
+      }
+      if (this.syncGeneration !== myGen) {
+        return false;
+      }
+
       const serverSupportsMalAuth = Boolean(pullRes?.deltas && 'malAuth' in pullRes.deltas);
       AppStorage.setSyncServerSupportsMalAuth(serverSupportsMalAuth);
 
@@ -1521,7 +1545,9 @@ class SyncManagerClass {
       AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, profileId);
       AppStorage.setString(StorageKeys.SYNC_PROFILE_NAME, activeName);
 
-      // 5. Merge into an empty local state so only the new profile's items exist
+      // 5. Merge into an empty local state so only the new profile's library items exist.
+      // Intentional: `sharedSettings: {}` preserves current device preferences (theme,
+      // notifications, source) when switching to an empty profile that has no remote settings yet.
       const emptyLocalState: LocalStorageState = {
         favorites: [],
         continueWatching: [],
@@ -1570,10 +1596,14 @@ class SyncManagerClass {
       this.notify();
       return true;
     } catch (err: any) {
+      if (this.syncGeneration !== myGen) {
+        return false;
+      }
       this.isSyncing = false;
       this.lastSwitchStatus = typeof err?.status === 'number' ? err.status : undefined;
       this.lastSwitchErrorKind = classifySyncError(err, this.lastSwitchStatus);
-      this.lastError = err?.message || 'Cambio profilo fallito';
+      this.lastSwitchError = err?.message || 'Cambio profilo fallito';
+      this.lastError = this.lastSwitchError;
       this.lastErrorKind = this.lastSwitchErrorKind;
       this.isErrorDismissed = false;
       if (this.lastSwitchErrorKind === 'proxy_blocked') {
@@ -1625,7 +1655,7 @@ class SyncManagerClass {
       if (success) {
         return { ok: true };
       }
-      lastError = this.getStatus().lastError || 'Passaggio al profilo fallito';
+      lastError = this.lastSwitchError || this.getStatus().lastError || 'Passaggio al profilo fallito';
       lastStatus = this.lastSwitchStatus;
       lastErrorKind = this.lastSwitchErrorKind || classifySyncError(lastError, lastStatus);
       if (lastErrorKind === 'auth' || lastErrorKind === 'proxy_blocked') {
@@ -1712,33 +1742,62 @@ class SyncManagerClass {
     }
 
     const explicitToken = options?.deviceToken?.trim();
+    let targetClient: KuroSyncClient;
     if (explicitToken) {
-      if (options?.serverUrl?.trim()) {
-        this.client.setBaseUrl(options.serverUrl.trim().replace(/\/+$/, ''));
+      const targetBaseUrl = (
+        options?.serverUrl?.trim() ||
+        AppStorage.getString(StorageKeys.SYNC_SERVER_URL) ||
+        this.lastKnownServerUrl ||
+        this.client.getBaseUrl() ||
+        DEFAULT_SYNC_SERVER_URL
+      )
+        .trim()
+        .replace(/\/+$/, '');
+      if (!targetBaseUrl) {
+        return { ok: false, error: 'URL del server KuroSync non specificato' };
       }
-      this.client.setDeviceToken(explicitToken);
+      targetClient = new KuroSyncClient({
+        baseUrl: targetBaseUrl,
+        deviceToken: explicitToken,
+      });
     } else {
       if (!this.isConnected()) {
         return { ok: false, error: 'KuroSync non collegato' };
       }
       this.ensureClientConfigured();
+      targetClient = this.client;
     }
 
     try {
-      const res = await this.client.createProfile({
+      const res = await targetClient.createProfile({
         name: trimmedName,
         ...(req.avatarColor ? { avatarColor: req.avatarColor } : {}),
       });
-      this.lastError = null;
-      this.lastErrorKind = null;
-      this.isErrorDismissed = false;
-      this.notify();
+      if (!explicitToken) {
+        this.lastError = null;
+        this.lastErrorKind = null;
+        this.isErrorDismissed = false;
+        this.notify();
+      }
       return { ok: true, profile: res.profile };
     } catch (err: any) {
+      if (explicitToken) {
+        const status = typeof err?.status === 'number' ? err.status : undefined;
+        const error = err?.message || 'Impossibile creare il profilo';
+        const errorKind = classifySyncError(err, status);
+        return {
+          ok: false,
+          error,
+          status,
+          errorKind,
+          isProxyBlocked: errorKind === 'proxy_blocked',
+          wasLoggedOut: false,
+        };
+      }
       const handled = await this.handleAuthenticatedMutationError(
         err,
         'Impossibile creare il profilo',
-        !explicitToken
+        true
       );
       this.lastError = handled.error;
       this.lastErrorKind = handled.errorKind;
@@ -2077,9 +2136,13 @@ class SyncManagerClass {
 
     const currentProfileId =
       profileId || AppStorage.getString(StorageKeys.SYNC_PROFILE_ID) || 'prof-1';
+    const ownsBusyState = !this.isSyncing;
+    const myGen = this.syncGeneration;
 
     try {
-      this.isSyncing = true;
+      if (ownsBusyState) {
+        this.isSyncing = true;
+      }
       this.notify();
 
       const res = await this.client.approveTvPairing({
@@ -2088,14 +2151,22 @@ class SyncManagerClass {
         deviceLabel: deviceLabel || 'Android TV',
       });
 
-      this.isSyncing = false;
-      this.notify();
+      if (this.syncGeneration === myGen) {
+        if (ownsBusyState) {
+          this.isSyncing = false;
+        }
+        this.notify();
+      }
       return { ok: true, deviceId: res.deviceId };
     } catch (err: any) {
-      this.isSyncing = false;
       const message = err?.message || 'Autorizzazione TV fallita';
-      this.lastError = message;
-      this.notify();
+      if (this.syncGeneration === myGen) {
+        if (ownsBusyState) {
+          this.isSyncing = false;
+        }
+        this.lastError = message;
+        this.notify();
+      }
       return { ok: false, message };
     }
   }
@@ -2139,8 +2210,16 @@ class SyncManagerClass {
     this.ensureClientConfigured();
 
     if (this.isSyncing && !allowNestedSync) {
-      return { ok: true, upserts: 0, deletions: 0 };
+      return {
+        ok: false,
+        upserts: 0,
+        deletions: 0,
+        skipped: true,
+        error: 'Sincronizzazione già in corso',
+      };
     }
+
+    const myGen = this.syncGeneration;
 
     try {
       this.isSyncing = true;
@@ -2160,6 +2239,15 @@ class SyncManagerClass {
 
       // 1. Pull deltas from server
       const remotePull = await this.client.pullDelta(since);
+      if (this.syncGeneration !== myGen) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          skipped: true,
+          error: 'Sincronizzazione annullata',
+        };
+      }
       const serverSupportsMalAuth = Boolean(remotePull?.deltas && 'malAuth' in remotePull.deltas);
       AppStorage.setSyncServerSupportsMalAuth(serverSupportsMalAuth);
 
@@ -2224,12 +2312,21 @@ class SyncManagerClass {
       AppStorage.setObject(StorageKeys.CONTINUE_WATCHING, mergedState.continueWatching);
       AppStorage.setObject(StorageKeys.WATCH_HISTORY, mergedState.watchHistory.slice(0, 100));
 
-      // Purge deleted watch progress and save updated progress
+      // Purge deleted watch progress (including mixed-case MMKV keys dropped by tombstones) and save updated progress
+      const mergedWatchProgressKeys = new Set(
+        mergedState.watchProgress.map((p) => `${p.animeId}.${p.episodeNumber}`)
+      );
+      for (const lp of localState.watchProgress) {
+        const localKey = `${lp.animeId}.${lp.episodeNumber}`;
+        if (!mergedWatchProgressKeys.has(localKey)) {
+          AppStorage.remove(`${StorageKeys.WATCH_PROGRESS_PREFIX}${localKey}`);
+        }
+      }
       for (const t of remotePull.tombstones || []) {
-        if (t.type === 'watch_progress') {
-          const parts = t.key.split(':');
-          if (parts.length === 2) {
-            AppStorage.remove(`${StorageKeys.WATCH_PROGRESS_PREFIX}${parts[0]}.${parts[1]}`);
+        if (t.type === 'watch_progress' && typeof t.key === 'string') {
+          const { animeId, episodeNumber } = parseWatchItemCompoundKey(t.key);
+          if (episodeNumber !== undefined) {
+            AppStorage.remove(`${StorageKeys.WATCH_PROGRESS_PREFIX}${animeId}.${episodeNumber}`);
           }
         }
       }
@@ -2303,25 +2400,35 @@ class SyncManagerClass {
         pushPayload = {};
       }
 
-      const hasSanitizedPushData = Boolean(
-        (pushPayload.favorites && pushPayload.favorites.length > 0) ||
-          (pushPayload.continueWatching && pushPayload.continueWatching.length > 0) ||
-          (pushPayload.watchHistory && pushPayload.watchHistory.length > 0) ||
-          (pushPayload.watchProgress && pushPayload.watchProgress.length > 0) ||
-          (pushPayload.sharedSettings && Object.keys(pushPayload.sharedSettings).length > 0) ||
-          (pushPayload.searchHistory && pushPayload.searchHistory.length > 0) ||
-          pushPayload.malAuth ||
-          (pushPayload.deletions && pushPayload.deletions.length > 0)
-      );
+      const hasSanitizedPushData = hasDeltaPushContent(pushPayload);
 
       let newServerTime = remotePull.serverTime;
       if (since === 0 || hasSanitizedPushData) {
         const pushRes = await this.client.pushDelta(pushPayload);
+        if (this.syncGeneration !== myGen) {
+          return {
+            ok: false,
+            upserts: 0,
+            deletions: 0,
+            skipped: true,
+            error: 'Sincronizzazione annullata',
+          };
+        }
         if (pushRes.serverTime) {
           newServerTime = pushRes.serverTime;
         }
         AppStorage.removePendingSyncDeletions(pushPayload.deletions || []);
         AppStorage.removePendingSyncMutations(pushPayload);
+      }
+
+      if (this.syncGeneration !== myGen) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          skipped: true,
+          error: 'Sincronizzazione annullata',
+        };
       }
 
       this.setLastSyncTimestamp(newServerTime);
@@ -2340,6 +2447,15 @@ class SyncManagerClass {
         deletions: appliedDeletions,
       };
     } catch (err: any) {
+      if (this.syncGeneration !== myGen) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          skipped: true,
+          error: 'Sincronizzazione annullata',
+        };
+      }
       const status = typeof err?.status === 'number' ? err.status : undefined;
       const errorKind = classifySyncError(err, status);
       this.isSyncing = false;
@@ -2392,9 +2508,21 @@ class SyncManagerClass {
       return { ok: false, upserts: 0, deletions: 0, skipped: true, wasLoggedOut: false };
     }
 
+    const startGen = this.syncGeneration;
     let syncRes = await this.performFullSync(undefined, false, options);
     if (syncRes.ok) {
       return syncRes;
+    }
+    if (syncRes.skipped || this.syncGeneration !== startGen) {
+      return {
+        ok: false,
+        upserts: 0,
+        deletions: 0,
+        error: syncRes.error,
+        wasLoggedOut: false,
+        isProxyBlocked: false,
+        skipped: true,
+      };
     }
 
     let lastError = syncRes.error || 'Errore di sincronizzazione';
@@ -2430,8 +2558,50 @@ class SyncManagerClass {
 
     // If initial sync failed due to network / transient error, retry up to maxRetries times with visual feedback and delay
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      if (this.syncGeneration !== startGen) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          error: 'Sincronizzazione annullata',
+          wasLoggedOut: false,
+          isProxyBlocked: false,
+          skipped: true,
+        };
+      }
+      if (!options?.manual && this.isBackgroundSyncSuppressed()) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          wasLoggedOut: false,
+          isProxyBlocked: false,
+          skipped: true,
+        };
+      }
       if (onRetry) {
         onRetry(attempt, maxRetries, lastError);
+      }
+      if (this.syncGeneration !== startGen) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          error: 'Sincronizzazione annullata',
+          wasLoggedOut: false,
+          isProxyBlocked: false,
+          skipped: true,
+        };
+      }
+      if (!options?.manual && this.isBackgroundSyncSuppressed()) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          wasLoggedOut: false,
+          isProxyBlocked: false,
+          skipped: true,
+        };
       }
       this.lastError = `Tentativo ${attempt}/${maxRetries}: ${lastError}`;
       this.lastErrorKind = errorKind;
@@ -2441,9 +2611,42 @@ class SyncManagerClass {
       // Short delay between retries for network / server settling
       await new Promise((resolve) => setTimeout(resolve, 1200));
 
-      syncRes = await this.performFullSync(undefined, false, { manual: true });
+      if (this.syncGeneration !== startGen) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          error: 'Sincronizzazione annullata',
+          wasLoggedOut: false,
+          isProxyBlocked: false,
+          skipped: true,
+        };
+      }
+      if (!options?.manual && this.isBackgroundSyncSuppressed()) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          wasLoggedOut: false,
+          isProxyBlocked: false,
+          skipped: true,
+        };
+      }
+
+      syncRes = await this.performFullSync(undefined, false, options);
       if (syncRes.ok) {
         return syncRes;
+      }
+      if (syncRes.skipped || this.syncGeneration !== startGen) {
+        return {
+          ok: false,
+          upserts: 0,
+          deletions: 0,
+          error: syncRes.error,
+          wasLoggedOut: false,
+          isProxyBlocked: false,
+          skipped: true,
+        };
       }
       lastError = syncRes.error || lastError;
       lastStatus = syncRes.status;
@@ -2498,6 +2701,15 @@ class SyncManagerClass {
   }> {
     if (!options?.manual && this.isBackgroundSyncSuppressed()) {
       return { ok: false, upserts: 0, deletions: 0, skipped: true };
+    }
+    if (this.isSyncing) {
+      return {
+        ok: false,
+        upserts: 0,
+        deletions: 0,
+        skipped: true,
+        error: 'Sincronizzazione già in corso',
+      };
     }
     this.lastPullDeltaTime = Date.now();
     return this.performFullSync(undefined, false, options);
@@ -2604,7 +2816,9 @@ class SyncManagerClass {
       return { ok: true, skipped: true };
     }
 
-    if (this.isSyncing) return { ok: true };
+    if (this.isSyncing) {
+      return { ok: false, skipped: true, error: 'Sincronizzazione già in corso' };
+    }
 
     const pendingDeletions = AppStorage.getPendingSyncDeletions();
     const pendingMutations = AppStorage.getPendingSyncMutations();
@@ -2612,6 +2826,8 @@ class SyncManagerClass {
     if (!force && pendingDeletions.length === 0 && Object.keys(pendingMutations).length === 0) {
       return { ok: true };
     }
+
+    const myGen = this.syncGeneration;
 
     try {
       this.isSyncing = true;
@@ -2634,22 +2850,16 @@ class SyncManagerClass {
         pushPayload.searchHistory = AppStorage.getSearchHistory();
       }
 
-      const hasSanitizedContent = Boolean(
-        (pushPayload.favorites && pushPayload.favorites.length > 0) ||
-          (pushPayload.continueWatching && pushPayload.continueWatching.length > 0) ||
-          (pushPayload.watchHistory && pushPayload.watchHistory.length > 0) ||
-          (pushPayload.watchProgress && pushPayload.watchProgress.length > 0) ||
-          (pushPayload.sharedSettings && Object.keys(pushPayload.sharedSettings).length > 0) ||
-          (pushPayload.searchHistory && pushPayload.searchHistory.length > 0) ||
-          pushPayload.malAuth ||
-          (pushPayload.deletions && pushPayload.deletions.length > 0)
-      );
+      const hasSanitizedContent = hasDeltaPushContent(pushPayload);
 
       if (!force && !hasSanitizedContent) {
         return { ok: true };
       }
 
       await this.client.pushDelta(pushPayload);
+      if (this.syncGeneration !== myGen) {
+        return { ok: false, skipped: true, error: 'Sincronizzazione annullata' };
+      }
 
       AppStorage.removePendingSyncDeletions(pushPayload.deletions || []);
       AppStorage.removePendingSyncMutations(pushPayload);
@@ -2660,6 +2870,9 @@ class SyncManagerClass {
       this.isAutoSyncSuppressed = false;
       return { ok: true };
     } catch (err: any) {
+      if (this.syncGeneration !== myGen) {
+        return { ok: false, skipped: true, error: 'Sincronizzazione annullata' };
+      }
       const status = typeof err?.status === 'number' ? err.status : undefined;
       const errorKind = classifySyncError(err, status);
       this.lastError = err?.message || 'Invio modifiche fallito';
@@ -2677,8 +2890,10 @@ class SyncManagerClass {
         isProxyBlocked: errorKind === 'proxy_blocked',
       };
     } finally {
-      this.isSyncing = false;
-      this.notify();
+      if (this.syncGeneration === myGen) {
+        this.isSyncing = false;
+        this.notify();
+      }
     }
   }
 

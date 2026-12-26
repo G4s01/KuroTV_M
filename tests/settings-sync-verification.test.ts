@@ -519,6 +519,14 @@ async function runTests() {
       assert.equal(AppStorage.getThemePresetId(), undefined);
       assert.equal(readNotificationSettings().episodesEnabled, false);
       assert.equal(DownloadService.getSettings().confirmSingleEpisodeDownload, false);
+
+      // switchProfile to an empty profile (no remote sharedSettings) preserves device preferences
+      client.pullDelta = async () => makePull({}, 9000);
+      const switchedEmpty = await SyncManager.switchProfile('prof-empty', 'Nuovo Profilo');
+      assert.equal(switchedEmpty, true);
+      assert.equal(readNotificationSettings().episodesEnabled, false);
+      assert.equal(DownloadService.getSettings().confirmSingleEpisodeDownload, false);
+      assert.deepEqual(AppStorage.getFavorites(), []);
     } finally {
       client.pullDelta = origPull;
       client.pushDelta = origPush;

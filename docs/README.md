@@ -30,15 +30,17 @@ Benvenuto nella documentazione tecnica ufficiale di **Kuro Mobile**, l'applicazi
 # Avvio ambiente di sviluppo con Metro bundler
 npm run start
 
-# Esecuzione completa dei test principali (`tsc` + 44 stadi + Extra)
+# Esecuzione completa di typecheck e tutte le 7 suite
 npm test
 
-# Suite dedicate
-node --experimental-strip-types --loader ./tests/test-loader.mjs tests/custom-theme-studio.test.ts
-node --experimental-strip-types --loader ./tests/test-loader.mjs tests/comments-verification.test.ts
-node --experimental-strip-types --loader ./tests/test-loader.mjs tests/notifications-verification.test.ts
-node --experimental-strip-types --loader ./tests/test-loader.mjs tests/r2-cleanup-verification.test.ts
-node --experimental-strip-types --loader ./tests/test-loader.mjs tests/mal-verification.test.ts
+# Suite dedicate singole
+npm run test:core
+npm run test:themes
+npm run test:sync-settings
+npm run test:notifications
+npm run test:comments
+npm run test:mal
+npm run test:r2
 
 # Controllo tipi TypeScript
 npm run typecheck

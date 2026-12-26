@@ -74,6 +74,9 @@ export default function HomeScreen() {
   const lastSettledRecommendedIndexRef = React.useRef(-1);
   const lastSettledHeroIndexRef = React.useRef(-1);
   const [isHeroPlayLoading, setIsHeroPlayLoading] = React.useState(false);
+  const heroPlayInFlightRef = React.useRef(false);
+  const heroPlayLockTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = React.useRef(true);
   const recommendedScrollRef = React.useRef<any>(null);
   const heroScrollRef = React.useRef<any>(null);
   const activeScrollSourceRef = React.useRef<'hero' | 'recommended' | 'tap' | 'idle'>('idle');
@@ -81,12 +84,33 @@ export default function HomeScreen() {
 
   // Cleanup pending scroll sync timeouts on unmount
   React.useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (resetSourceTimeoutRef.current) {
         clearTimeout(resetSourceTimeoutRef.current);
       }
+      if (heroPlayLockTimerRef.current) {
+        clearTimeout(heroPlayLockTimerRef.current);
+        heroPlayLockTimerRef.current = null;
+      }
     };
   }, []);
+
+  const scheduleHeroPlayUnlock = (delayMs = 500) => {
+    if (heroPlayLockTimerRef.current) {
+      clearTimeout(heroPlayLockTimerRef.current);
+    }
+    if (delayMs <= 0) {
+      heroPlayLockTimerRef.current = null;
+      heroPlayInFlightRef.current = false;
+      return;
+    }
+    heroPlayLockTimerRef.current = setTimeout(() => {
+      heroPlayLockTimerRef.current = null;
+      heroPlayInFlightRef.current = false;
+    }, delayMs);
+  };
 
   const releaseScrollLock = (delay = 450) => {
     if (resetSourceTimeoutRef.current) {
@@ -616,12 +640,14 @@ export default function HomeScreen() {
 
   // Start playback of the hero anime (check continue watching, saved progress, or fetch Episode 1)
   const handlePlayHero = async (item: AnimeItem) => {
-    if (!item || !item.id) return;
+    if (!item || !item.id || heroPlayInFlightRef.current) return;
+    heroPlayInFlightRef.current = true;
     Haptics.selectionAsync().catch(() => {});
 
     // 1. Resume from active Continue Watching if present
     const continueItem = continueWatching.find((cw) => cw.animeId === item.id);
     if (continueItem) {
+      scheduleHeroPlayUnlock(500);
       if (continueItem.isCaughtUp) {
         navigateToAnime(item.id, item.title);
         return;
@@ -633,6 +659,7 @@ export default function HomeScreen() {
     // 2. Check latest watch progress in MMKV storage
     const latestProgress = AppStorage.getLatestAnimeProgress(item.id);
     if (latestProgress) {
+      scheduleHeroPlayUnlock(500);
       router.push({
         pathname: '/player/[id]',
         params: {
@@ -656,6 +683,7 @@ export default function HomeScreen() {
       const detail = await queryClient.fetchQuery(
         animeDetailQueryOptions(item.id, queryClient)
       );
+      if (!isMountedRef.current) return;
 
       const episodes = detail?.episodes || [];
       if (episodes.length > 0) {
@@ -678,9 +706,15 @@ export default function HomeScreen() {
         navigateToAnime(item.id, item.title);
       }
     } catch {
+      if (!isMountedRef.current) return;
       navigateToAnime(item.id, item.title);
     } finally {
-      setIsHeroPlayLoading(false);
+      if (isMountedRef.current) {
+        setIsHeroPlayLoading(false);
+        scheduleHeroPlayUnlock(500);
+      } else {
+        heroPlayInFlightRef.current = false;
+      }
     }
   };
 

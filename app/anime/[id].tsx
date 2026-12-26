@@ -82,7 +82,6 @@ export default function AnimeDetailScreen() {
   }>({ open: false, scope: 'anime', episode: null });
   const [viewMode, setViewMode] = React.useState<'grid' | 'list'>('grid');
   const [activeBatchId, setActiveBatchId] = React.useState<string>('batch-0');
-  const [focusTick, setFocusTick] = React.useState(0);
 
   React.useEffect(() => {
     setActiveBatchId('batch-0');
@@ -97,14 +96,40 @@ export default function AnimeDetailScreen() {
   }, [anime]);
 
   const resolvedAnimeId = anime?.id || animeId;
+  const episodes: Episode[] = React.useMemo(() => anime?.episodes || [], [anime?.episodes]);
+
+  const computeProgressList = React.useCallback(
+    (eps: Episode[], resolvedId: string, rawId: string) =>
+      eps.map((ep) => {
+        const prog =
+          AppStorage.getWatchProgress(resolvedId, ep.number) ||
+          (rawId !== resolvedId ? AppStorage.getWatchProgress(rawId, ep.number) : undefined);
+        return {
+          episode: ep,
+          progress: prog?.percentage || 0,
+          currentTime: prog?.currentTime || 0,
+          updatedAt: prog?.updatedAt || 0,
+          isCompleted: Boolean(prog?.isCompleted || (prog?.percentage || 0) >= 90),
+        };
+      }),
+    []
+  );
+
+  const [currentProgressList, setCurrentProgressList] = React.useState(() =>
+    computeProgressList(episodes, resolvedAnimeId, animeId)
+  );
+
+  React.useEffect(() => {
+    setCurrentProgressList(computeProgressList(episodes, resolvedAnimeId, animeId));
+  }, [computeProgressList, episodes, resolvedAnimeId, animeId]);
 
   useFocusEffect(
     React.useCallback(() => {
       if (resolvedAnimeId) {
         setIsFavorite(AppStorage.isFavorite(resolvedAnimeId));
       }
-      setFocusTick((t) => t + 1);
-    }, [resolvedAnimeId])
+      setCurrentProgressList(computeProgressList(episodes, resolvedAnimeId, animeId));
+    }, [computeProgressList, episodes, resolvedAnimeId, animeId])
   );
 
   React.useEffect(() => {
@@ -112,10 +137,10 @@ export default function AnimeDetailScreen() {
       if (resolvedAnimeId) {
         setIsFavorite(AppStorage.isFavorite(resolvedAnimeId));
       }
-      setFocusTick((t) => t + 1);
+      setCurrentProgressList(computeProgressList(episodes, resolvedAnimeId, animeId));
     });
     return unsub;
-  }, [resolvedAnimeId]);
+  }, [computeProgressList, episodes, resolvedAnimeId, animeId]);
 
   const toggleFavorite = () => {
     if (!anime) return;
@@ -253,7 +278,7 @@ export default function AnimeDetailScreen() {
     });
   }, [anime, selectedServerId, router]);
 
-  const episodes: Episode[] = anime?.episodes || [];
+  // episodes is memoized above next to resolvedAnimeId
 
   // Dynamic batch size: 50 for large anime (+500 episodes) to optimize memory and rendering, 25 for shorter series
   const batchSize = React.useMemo(() => {
@@ -309,21 +334,6 @@ export default function AnimeDetailScreen() {
   }, [episodes, currentBatch, batches.length]);
 
 
-
-  const currentProgressList = React.useMemo(() => {
-    return episodes.map((ep) => {
-      const prog =
-        AppStorage.getWatchProgress(resolvedAnimeId, ep.number) ||
-        (animeId !== resolvedAnimeId ? AppStorage.getWatchProgress(animeId, ep.number) : undefined);
-      return {
-        episode: ep,
-        progress: prog?.percentage || 0,
-        currentTime: prog?.currentTime || 0,
-        updatedAt: prog?.updatedAt || 0,
-        isCompleted: Boolean(prog?.isCompleted || (prog?.percentage || 0) >= 90),
-      };
-    });
-  }, [episodes, resolvedAnimeId, animeId, focusTick]);
 
   const progressMap = React.useMemo(() => {
     const map = new Map<number, { progress: number; isCompleted: boolean }>();

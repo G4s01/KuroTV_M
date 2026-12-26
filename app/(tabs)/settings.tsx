@@ -30,7 +30,6 @@ import {
   useNotificationPermission,
   useNotificationSettings,
 } from '@/services/notifications';
-import { ConfirmModal } from '@/components/ConfirmModal';
 import {
   SettingsCategoryRow,
   SyncProfileModal,

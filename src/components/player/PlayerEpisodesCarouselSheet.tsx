@@ -132,7 +132,6 @@ export const PlayerEpisodesCarouselSheet: React.FC<PlayerEpisodesCarouselSheetPr
               backgroundColor: theme.colors.surface,
               borderColor: isCurrent ? theme.colors.primary : theme.colors.border,
             },
-            isCurrent && styles.cardActive,
           ]}
           onPress={() => {
             if (isSelectingRef.current) return;
@@ -232,7 +231,7 @@ export const PlayerEpisodesCarouselSheet: React.FC<PlayerEpisodesCarouselSheetPr
         </Pressable>
       );
     },
-    [currentEpisodeNumber, animeId, animeImage, theme, onSelectEpisode, onClose]
+    [currentEpisodeNumber, animeId, animeImage, theme, cardWidth, onSelectEpisode, onClose]
   );
 
   const keyExtractor = React.useCallback(
@@ -435,11 +434,8 @@ const styles = StyleSheet.create({
   card: {
     width: CARD_WIDTH,
     borderRadius: 12,
-    borderWidth: 1,
-    overflow: 'hidden',
-  },
-  cardActive: {
     borderWidth: 2,
+    overflow: 'hidden',
   },
   imageContainer: {
     width: '100%',

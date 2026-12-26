@@ -170,6 +170,8 @@ export const ColorPickerPanel: React.FC<ColorPickerPanelProps> = ({
   // Trailing throttle (~50ms) during drags to keep UI smooth and avoid MMKV writes
   const throttleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingEmitRef = React.useRef<string | null>(null);
+  const copiedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = React.useRef(true);
 
   const clearThrottle = React.useCallback(() => {
     if (throttleTimerRef.current !== null) {
@@ -180,7 +182,13 @@ export const ColorPickerPanel: React.FC<ColorPickerPanelProps> = ({
   }, []);
 
   React.useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
       if (throttleTimerRef.current !== null) {
         clearTimeout(throttleTimerRef.current);
         throttleTimerRef.current = null;
@@ -511,10 +519,19 @@ export const ColorPickerPanel: React.FC<ColorPickerPanelProps> = ({
     Haptics.selectionAsync().catch(() => {});
     try {
       await Clipboard.setStringAsync(value);
+      if (!isMountedRef.current) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1400);
     } catch {
-      setCopied(false);
+      if (isMountedRef.current) {
+        setCopied(false);
+      }
     }
   };
 

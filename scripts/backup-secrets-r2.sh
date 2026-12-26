@@ -211,10 +211,10 @@ if [ -z "${KEYSTORE_KEY_PASS}" ] && [ -n "${KEYSTORE_STORE_PASS}" ]; then
   KEYSTORE_KEY_PASS="${KEYSTORE_STORE_PASS}"
 fi
 
-# Verify keystore password with keytool if available
+# Verify keystore password with keytool if available (pass via env to avoid /proc/<pid>/cmdline leak)
 KEYSTORE_SHA256="Non verificato"
 if command -v keytool &>/dev/null; then
-  KEYTOOL_OUT=$(keytool -list -keystore "${KEYSTORE_PATH}" -storepass "${KEYSTORE_STORE_PASS}" 2>/dev/null || echo "")
+  KEYTOOL_OUT=$(KEYSTORE_STORE_PASS="${KEYSTORE_STORE_PASS}" keytool -list -keystore "${KEYSTORE_PATH}" -storepass:env KEYSTORE_STORE_PASS 2>/dev/null || echo "")
   if [ -n "${KEYTOOL_OUT}" ]; then
     EXTRACTED_SHA=$(echo "${KEYTOOL_OUT}" | grep -i "SHA-256" | head -n 1 | awk '{print $NF}' || echo "")
     if [ -n "${EXTRACTED_SHA}" ]; then
@@ -354,41 +354,44 @@ if [ "${SKIP_ENCRYPTION}" -eq 1 ]; then
   fi
 else
   log_info "Cifratura archivio e singoli componenti con AES-256-CBC (PBKDF2, 100.000 iterazioni)..."
+  # NOTE: Cipher kept as aes-256-cbc + PBKDF2 for backward compatibility with existing backups.
+  # Future v2 backup format should migrate to authenticated encryption (AEAD, e.g. AES-256-GCM or age).
+  # Passphrase is supplied via per-command env var to avoid exposing secrets in /proc/<pid>/cmdline.
 
   # 1. Encrypt Bundle
   ENC_BUNDLE="${TMP_BACKUP_DIR}/kurotv-secrets-backup-${TIMESTAMP}.tar.gz.enc"
-  openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+  BACKUP_PASSPHRASE="${BACKUP_PASSPHRASE}" openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
     -in "${TAR_FILE}" \
     -out "${ENC_BUNDLE}" \
-    -pass "pass:${BACKUP_PASSPHRASE}"
+    -pass env:BACKUP_PASSPHRASE
   BUNDLE_PAYLOAD="${ENC_BUNDLE}"
   REMOTE_BUNDLE_LATEST="${R2_BACKUP_PREFIX}/kurotv-secrets-backup-latest.tar.gz.enc"
 
   # 2. Encrypt Keystore copy
   ENC_KEYSTORE="${TMP_BACKUP_DIR}/kurotv-release.keystore.enc"
-  openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+  BACKUP_PASSPHRASE="${BACKUP_PASSPHRASE}" openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
     -in "${KEYSTORE_PATH}" \
     -out "${ENC_KEYSTORE}" \
-    -pass "pass:${BACKUP_PASSPHRASE}"
+    -pass env:BACKUP_PASSPHRASE
   KEYSTORE_PAYLOAD="${ENC_KEYSTORE}"
   REMOTE_KEYSTORE="${R2_BACKUP_PREFIX}/kurotv-release.keystore.enc"
 
   # 3. Encrypt Signing credentials copy
   ENC_CREDENTIALS="${TMP_BACKUP_DIR}/signing-credentials.txt.enc"
-  openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+  BACKUP_PASSPHRASE="${BACKUP_PASSPHRASE}" openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
     -in "${BACKUP_CONTENT_DIR}/signing-credentials.txt" \
     -out "${ENC_CREDENTIALS}" \
-    -pass "pass:${BACKUP_PASSPHRASE}"
+    -pass env:BACKUP_PASSPHRASE
   CREDENTIALS_PAYLOAD="${ENC_CREDENTIALS}"
   REMOTE_CREDENTIALS="${R2_BACKUP_PREFIX}/signing-credentials.txt.enc"
 
   # 4. Encrypt Env configuration copy
   if [ -n "${ENV_PATH}" ] && [ -f "${ENV_PATH}" ]; then
     ENC_ENV="${TMP_BACKUP_DIR}/env.enc"
-    openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+    BACKUP_PASSPHRASE="${BACKUP_PASSPHRASE}" openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
       -in "${ENV_PATH}" \
       -out "${ENC_ENV}" \
-      -pass "pass:${BACKUP_PASSPHRASE}"
+      -pass env:BACKUP_PASSPHRASE
     ENV_PAYLOAD="${ENC_ENV}"
     REMOTE_ENV="${R2_BACKUP_PREFIX}/.env.enc"
   else

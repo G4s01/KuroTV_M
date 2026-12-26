@@ -1,9 +1,10 @@
 import axios from 'axios';
-import { Platform, NativeModules } from 'react-native';
+import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as IntentLauncher from 'expo-intent-launcher';
 
+import KuroDeviceControls from '../../../modules/kuro-device-controls';
 import type {
   UpdateManifest,
   DownloadProgress,
@@ -12,6 +13,111 @@ import type {
   SelectedApk,
   ManifestApkEntry,
 } from './types';
+
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
+const STRICT_POSITIVE_INT_REGEX = /^\d+$/;
+const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseValidVersionCode(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) {
+      return null;
+    }
+    const floored = Math.floor(raw);
+    return floored >= 1 ? floored : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!STRICT_POSITIVE_INT_REGEX.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      return null;
+    }
+    return parsed;
+  }
+  return null;
+}
+
+function stripTokenQueryParams(parsed: URL): void {
+  const keysToDelete: string[] = [];
+  parsed.searchParams.forEach((_val, key) => {
+    if (key.toLowerCase() === 'token') {
+      keysToDelete.push(key);
+    }
+  });
+  for (const key of keysToDelete) {
+    parsed.searchParams.delete(key);
+  }
+}
+
+async function deleteFileQuietly(uri: string, context: string): Promise<void> {
+  try {
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+  } catch (cleanupErr) {
+    console.warn(`[UpdaterService] Warning deleting file (${context}):`, cleanupErr);
+  }
+}
+
+function isDevRuntime(): boolean {
+  return typeof __DEV__ !== 'undefined' && Boolean(__DEV__);
+}
+
+/**
+ * Validate update URLs (manifest or APK downloads):
+ * - Always forbid file://, javascript:, data:, and malformed/control-char URLs.
+ * - Allow only https:// in production.
+ * - Allow http:// exclusively when __DEV__ is true.
+ */
+export function isAllowedUpdateUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string') {
+    return false;
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (!parsed.hostname) {
+    return false;
+  }
+  if (parsed.protocol === 'https:') {
+    return true;
+  }
+  if (parsed.protocol === 'http:') {
+    return isDevRuntime();
+  }
+  return false;
+}
+
+function sanitizeFilenameSegment(raw: string, fieldName: string): string {
+  if (typeof raw !== 'string') {
+    throw new Error(`Campo ${fieldName} non valido per il nome file APK`);
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('\u0000')
+  ) {
+    throw new Error(`Campo ${fieldName} contiene caratteri di percorso non consentiti`);
+  }
+  const sanitized = trimmed.replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!sanitized || sanitized === '.' || sanitized === '..' || sanitized.includes('..')) {
+    throw new Error(`Campo ${fieldName} non valido dopo sanitizzazione`);
+  }
+  return sanitized;
+}
 
 export const DEFAULT_OTA_WORKER_URL =
   process.env.OTA_WORKER_URL ||
@@ -130,23 +236,13 @@ export function validateManifest(data: unknown): UpdateManifest | null {
     return null;
   }
 
-  const rawCode =
-    typeof raw.versionCode === 'number'
-      ? raw.versionCode
-      : parseInt(String(raw.versionCode || '0'), 10);
-
-  const versionCode = Math.floor(rawCode);
-  if (isNaN(versionCode) || versionCode < 1) {
+  const versionCode = parseValidVersionCode(raw.versionCode);
+  if (versionCode === null) {
     return null;
   }
 
   const apkUrl = typeof raw.apkUrl === 'string' ? raw.apkUrl.trim() : '';
-  if (
-    !apkUrl ||
-    (!apkUrl.startsWith('http://') &&
-      !apkUrl.startsWith('https://') &&
-      !apkUrl.startsWith('file://'))
-  ) {
+  if (!isAllowedUpdateUrl(apkUrl)) {
     return null;
   }
 
@@ -156,34 +252,34 @@ export function validateManifest(data: unknown): UpdateManifest | null {
     for (const [key, val] of Object.entries(raw.apks as Record<string, unknown>)) {
       if (!val) continue;
       const normalizedKey = key.trim().toLowerCase();
+      if (!normalizedKey || FORBIDDEN_MAP_KEYS.has(normalizedKey)) {
+        return null;
+      }
       if (typeof val === 'string') {
         const trimmed = val.trim();
-        if (
-          trimmed.startsWith('http://') ||
-          trimmed.startsWith('https://') ||
-          trimmed.startsWith('file://')
-        ) {
-          sanitizedApks[normalizedKey] = trimmed;
+        if (!isAllowedUpdateUrl(trimmed)) {
+          return null;
         }
+        sanitizedApks[normalizedKey] = trimmed;
       } else if (typeof val === 'object' && val !== null) {
         const entryObj = val as Record<string, unknown>;
-        if (typeof entryObj.url === 'string') {
-          const trimmedUrl = entryObj.url.trim();
-          if (
-            trimmedUrl.startsWith('http://') ||
-            trimmedUrl.startsWith('https://') ||
-            trimmedUrl.startsWith('file://')
-          ) {
-            sanitizedApks[normalizedKey] = {
-              url: trimmedUrl,
-              sha256: typeof entryObj.sha256 === 'string' ? entryObj.sha256.trim() : undefined,
-              size:
-                typeof entryObj.size === 'number' && entryObj.size > 0
-                  ? entryObj.size
-                  : undefined,
-            };
-          }
+        if (typeof entryObj.url !== 'string') {
+          return null;
         }
+        const trimmedUrl = entryObj.url.trim();
+        if (!isAllowedUpdateUrl(trimmedUrl)) {
+          return null;
+        }
+        sanitizedApks[normalizedKey] = {
+          url: trimmedUrl,
+          sha256: typeof entryObj.sha256 === 'string' ? entryObj.sha256.trim() : undefined,
+          size:
+            typeof entryObj.size === 'number' && Number.isFinite(entryObj.size) && entryObj.size > 0
+              ? entryObj.size
+              : undefined,
+        };
+      } else {
+        return null;
       }
     }
     if (Object.keys(sanitizedApks).length > 0) {
@@ -208,30 +304,24 @@ export function validateManifest(data: unknown): UpdateManifest | null {
 
 /**
  * Detect CPU architectures supported by the current device in preference order.
- * - Primary: Native KuroDeviceModule exposing Build.SUPPORTED_ABIS
+ * - Primary: Native KuroDeviceControls module exposing Build.SUPPORTED_ABIS
  * - Secondary: Platform.constants (supportedAbis, SUPPORTED_ABIS, or architecture heuristics)
  * - Fallback: process.env.TEST_DEVICE_ABI for testing or empty list (falls back to universal)
  */
 export function getDeviceSupportedAbis(): string[] {
-  // 1. KuroDeviceModule native module
+  // 1. KuroDeviceControls native module
   try {
-    const kuroDevice = NativeModules?.KuroDeviceModule;
-    if (kuroDevice) {
-      if (Array.isArray(kuroDevice.supportedAbis) && kuroDevice.supportedAbis.length > 0) {
-        return kuroDevice.supportedAbis.map((a: string) => String(a).trim().toLowerCase());
-      }
-      const constants =
-        typeof kuroDevice.getConstants === 'function' ? kuroDevice.getConstants() : null;
-      if (
-        constants &&
-        Array.isArray(constants.supportedAbis) &&
-        constants.supportedAbis.length > 0
-      ) {
-        return constants.supportedAbis.map((a: string) => String(a).trim().toLowerCase());
+    const nativeAbis = KuroDeviceControls?.getSupportedAbis?.();
+    if (Array.isArray(nativeAbis) && nativeAbis.length > 0) {
+      const normalized = nativeAbis
+        .map((a) => String(a ?? '').trim().toLowerCase())
+        .filter(Boolean);
+      if (normalized.length > 0) {
+        return normalized;
       }
     }
   } catch (err) {
-    console.warn('[UpdaterService] KuroDeviceModule read error:', err);
+    console.warn('[UpdaterService] KuroDeviceControls.getSupportedAbis error:', err);
   }
 
   // 2. Platform.constants (Android engine / properties)
@@ -347,7 +437,7 @@ export function selectApkForDevice(
     const abi = rawAbi.trim().toLowerCase();
     const candidateKeys = [abi, ABI_ALIASES[abi]].filter(Boolean) as string[];
     for (const key of candidateKeys) {
-      if (apks[key]) {
+      if (Object.prototype.hasOwnProperty.call(apks, key) && apks[key]) {
         const selected = normalizeEntry(apks[key], key);
         if (selected && selected.url) {
           return selected;
@@ -357,7 +447,7 @@ export function selectApkForDevice(
   }
 
   // Fallback to 'universal' in apks map
-  if (apks['universal']) {
+  if (Object.prototype.hasOwnProperty.call(apks, 'universal') && apks['universal']) {
     const selected = normalizeEntry(apks['universal'], 'universal');
     if (selected && selected.url) {
       return selected;
@@ -432,7 +522,7 @@ export function getCurrentAppVersionCode(): number {
  */
 export function getManifestUrl(): string {
   const envUrl = process.env.EXPO_PUBLIC_UPDATE_MANIFEST_URL?.trim();
-  if (envUrl && (envUrl.startsWith('http://') || envUrl.startsWith('https://'))) {
+  if (envUrl && isAllowedUpdateUrl(envUrl)) {
     // Ensure the manifest URL strictly targets the mobile manifest
     if (envUrl.endsWith('/manifest.json') && !envUrl.endsWith('/mobile/manifest.json')) {
       return envUrl.replace(/\/manifest\.json$/, '/mobile/manifest.json');
@@ -458,34 +548,10 @@ export function getOtaToken(): string {
   return '';
 }
 
-function base64ToUint8Array(base64: string): Uint8Array {
-  if (typeof Buffer !== 'undefined') {
-    return new Uint8Array(Buffer.from(base64, 'base64'));
-  }
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  const lookup = new Uint8Array(256);
-  for (let i = 0; i < chars.length; i++) {
-    lookup[chars.charCodeAt(i)] = i;
-  }
-  const outLen =
-    Math.floor((base64.length * 3) / 4) -
-    (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
-  const bytes = new Uint8Array(outLen);
-  let p = 0;
-  for (let i = 0; i < base64.length; i += 4) {
-    const a = lookup[base64.charCodeAt(i)];
-    const b = lookup[base64.charCodeAt(i + 1)];
-    const c = lookup[base64.charCodeAt(i + 2)];
-    const d = lookup[base64.charCodeAt(i + 3)];
-    bytes[p++] = (a << 2) | (b >> 4);
-    if (p < outLen) bytes[p++] = ((b & 15) << 4) | (c >> 2);
-    if (p < outLen) bytes[p++] = ((c & 3) << 6) | (d & 63);
-  }
-  return bytes;
-}
-
 class UpdaterServiceImpl {
   private activeDownloadResumable: FileSystem.DownloadResumable | null = null;
+  private isDownloading = false;
+  private isCancelRequested = false;
 
   getCurrentVersion(): string {
     return getCurrentAppVersion();
@@ -505,6 +571,16 @@ class UpdaterServiceImpl {
     if (!url || typeof url !== 'string') {
       url = DEFAULT_MANIFEST_URL;
     }
+
+    if (!isAllowedUpdateUrl(url)) {
+      return {
+        isUpdateAvailable: false,
+        currentVersion,
+        currentVersionCode,
+        error: 'URL manifest non valido o schema non consentito',
+      };
+    }
+
     const token = getOtaToken();
 
     const headers: Record<string, string> = {
@@ -512,20 +588,18 @@ class UpdaterServiceImpl {
       'Cache-Control': 'no-cache',
     };
 
-    if (token && typeof url === 'string') {
+    if (token) {
       headers['Authorization'] = `Bearer ${token}`;
       headers['X-OTA-Token'] = token;
-      if (!url.includes('token=')) {
-        const separator = url.includes('?') ? '&' : '?';
-        url = `${url}${separator}token=${encodeURIComponent(token)}`;
-      }
     }
 
-    // Add timestamp to bypass edge / intermediate caching
-    if (typeof url === 'string') {
-      const cacheBuster = `_t=${Date.now()}`;
-      url = `${url}${url.includes('?') ? '&' : '?'}${cacheBuster}`;
+    // Strip any ?token= query param when sending header auth and insert cache buster before any #fragment
+    const parsedManifestUrl = new URL(url.trim());
+    if (token) {
+      stripTokenQueryParams(parsedManifestUrl);
     }
+    parsedManifestUrl.searchParams.set('_t', String(Date.now()));
+    url = parsedManifestUrl.toString();
 
     try {
       const response = await axios.get(url, {
@@ -571,118 +645,192 @@ class UpdaterServiceImpl {
     manifest: UpdateManifest,
     onProgress?: DownloadProgressCallback
   ): Promise<string> {
-    if (!manifest || typeof manifest !== 'object' || !manifest.version) {
-      throw new Error('Manifest di aggiornamento non valido o mancante');
+    if (this.isDownloading || this.activeDownloadResumable) {
+      throw new Error('Un download di aggiornamento è già in corso');
     }
 
-    const cacheDir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
-    if (!cacheDir) {
-      throw new Error('Directory cache non disponibile per il download');
-    }
-
-    const selectedApk = selectApkForDevice(manifest);
-    const targetAbiSuffix =
-      selectedApk.abi && selectedApk.abi !== 'universal' ? `-${selectedApk.abi}` : '';
-    const cleanCacheDir = cacheDir.endsWith('/') ? cacheDir : `${cacheDir}/`;
-    const filename = `kurotv-v${manifest.version}-${manifest.versionCode}${targetAbiSuffix}.apk`;
-    const targetUri = `${cleanCacheDir}${filename}`;
-
+    this.isDownloading = true;
+    this.isCancelRequested = false;
     try {
-      // If a previous file exists, remove it first
-      const fileInfo = await FileSystem.getInfoAsync(targetUri);
-      if (fileInfo.exists) {
-        await FileSystem.deleteAsync(targetUri, { idempotent: true });
+      if (!manifest || typeof manifest !== 'object' || !manifest.version) {
+        throw new Error('Manifest di aggiornamento non valido o mancante');
       }
-    } catch (err) {
-      console.warn('[UpdaterService] Warning cleaning existing file:', err);
-    }
 
-    const token = getOtaToken();
-    const downloadHeaders: Record<string, string> = {};
-    let finalApkUrl = selectedApk?.url || manifest?.apkUrl;
-
-    if (!finalApkUrl || typeof finalApkUrl !== 'string') {
-      throw new Error('URL del pacchetto APK non disponibile o non valido');
-    }
-
-    if (token) {
-      downloadHeaders['Authorization'] = `Bearer ${token}`;
-      downloadHeaders['X-OTA-Token'] = token;
-      if (!finalApkUrl.includes('token=')) {
-        const separator = finalApkUrl.includes('?') ? '&' : '?';
-        finalApkUrl = `${finalApkUrl}${separator}token=${encodeURIComponent(token)}`;
+      const cacheDir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+      if (!cacheDir) {
+        throw new Error('Directory cache non disponibile per il download');
       }
-    }
 
-    const downloadResumable = FileSystem.createDownloadResumable(
-      finalApkUrl,
-      targetUri,
-      { headers: downloadHeaders },
-      (downloadProgress) => {
-        if (onProgress) {
-          const progress = calculateDownloadProgress(
-            downloadProgress.totalBytesWritten,
-            downloadProgress.totalBytesExpectedToWrite
+      const selectedApk = selectApkForDevice(manifest);
+      let finalApkUrl = (selectedApk?.url || manifest?.apkUrl || '').trim();
+      if (!finalApkUrl || !isAllowedUpdateUrl(finalApkUrl)) {
+        throw new Error('URL del pacchetto APK non disponibile o schema non consentito');
+      }
+
+      const safeVersion = sanitizeFilenameSegment(manifest.version, 'version');
+      const numericCode = parseValidVersionCode(manifest.versionCode);
+      if (numericCode === null) {
+        throw new Error('versionCode di aggiornamento non valido');
+      }
+      const safeVersionCode = sanitizeFilenameSegment(String(numericCode), 'versionCode');
+      const targetAbiSuffix =
+        selectedApk.abi && selectedApk.abi !== 'universal'
+          ? `-${sanitizeFilenameSegment(selectedApk.abi, 'abi')}`
+          : '';
+
+      const cleanCacheDir = cacheDir.endsWith('/') ? cacheDir : `${cacheDir}/`;
+      const filename = `kurotv-v${safeVersion}-${safeVersionCode}${targetAbiSuffix}.apk`;
+      if (
+        !/^[a-zA-Z0-9._-]+$/.test(filename) ||
+        filename.includes('..') ||
+        filename.includes('/') ||
+        filename.includes('\\')
+      ) {
+        throw new Error('Nome file APK risultante non valido');
+      }
+      const targetUri = `${cleanCacheDir}${filename}`;
+      if (
+        !targetUri.startsWith(cleanCacheDir) ||
+        targetUri.slice(cleanCacheDir.length).includes('/')
+      ) {
+        throw new Error('Percorso file APK fuori dalla directory cache consentita');
+      }
+
+      try {
+        // If a previous file exists, remove it first
+        const fileInfo = await FileSystem.getInfoAsync(targetUri);
+        if (fileInfo.exists) {
+          await FileSystem.deleteAsync(targetUri, { idempotent: true });
+        }
+      } catch (err) {
+        console.warn('[UpdaterService] Warning cleaning existing file:', err);
+      }
+
+      if (this.isCancelRequested) {
+        throw new Error('Download aggiornamento annullato');
+      }
+
+      const token = getOtaToken();
+      const downloadHeaders: Record<string, string> = {};
+      if (token) {
+        downloadHeaders['Authorization'] = `Bearer ${token}`;
+        downloadHeaders['X-OTA-Token'] = token;
+        // Strip ?token= rewritten by worker manifest responses so token travels in headers only
+        const parsedApkUrl = new URL(finalApkUrl);
+        stripTokenQueryParams(parsedApkUrl);
+        finalApkUrl = parsedApkUrl.toString();
+      }
+
+      const downloadResumable = FileSystem.createDownloadResumable(
+        finalApkUrl,
+        targetUri,
+        { headers: downloadHeaders },
+        (downloadProgress) => {
+          if (onProgress) {
+            const progress = calculateDownloadProgress(
+              downloadProgress.totalBytesWritten,
+              downloadProgress.totalBytesExpectedToWrite
+            );
+            onProgress(progress);
+          }
+        }
+      );
+
+      this.activeDownloadResumable = downloadResumable;
+
+      let result: FileSystem.FileSystemDownloadResult | undefined;
+      try {
+        result = await downloadResumable.downloadAsync();
+      } catch (downloadErr) {
+        await deleteFileQuietly(targetUri, 'download error');
+        throw downloadErr;
+      } finally {
+        this.activeDownloadResumable = null;
+      }
+
+      if (this.isCancelRequested) {
+        if (result?.uri && result.uri !== targetUri) {
+          await deleteFileQuietly(result.uri, 'cancelled download');
+        }
+        await deleteFileQuietly(targetUri, 'cancelled download');
+        throw new Error('Download aggiornamento annullato');
+      }
+
+      if (!result || !result.uri) {
+        await deleteFileQuietly(targetUri, 'empty download result');
+        throw new Error('Download APK fallito');
+      }
+
+      if (
+        typeof result.status === 'number' &&
+        (!Number.isFinite(result.status) || result.status < 200 || result.status >= 300)
+      ) {
+        await deleteFileQuietly(result.uri, 'invalid HTTP response');
+        throw new Error(`Download APK fallito: risposta HTTP ${result.status}`);
+      }
+
+      const expectedSha256 = selectedApk?.sha256?.trim() || manifest?.sha256?.trim() || '';
+      if (expectedSha256) {
+        const isChecksumValid = await this.verifyApkChecksum(result.uri, expectedSha256);
+        if (!isChecksumValid) {
+          await deleteFileQuietly(result.uri, 'checksum failure');
+          throw new Error(
+            'Validazione checksum SHA-256 fallita: il file scaricato è corrotto o incompleto'
           );
-          onProgress(progress);
         }
       }
-    );
 
-    this.activeDownloadResumable = downloadResumable;
-
-    const result = await downloadResumable.downloadAsync();
-    this.activeDownloadResumable = null;
-
-    if (!result || !result.uri) {
-      throw new Error('Download APK fallito');
+      return result.uri;
+    } finally {
+      this.activeDownloadResumable = null;
+      this.isDownloading = false;
+      this.isCancelRequested = false;
     }
-
-    const expectedSha256 = selectedApk?.sha256 || manifest?.sha256;
-    if (expectedSha256) {
-      const isChecksumValid = await this.verifyApkChecksum(result.uri, expectedSha256);
-      if (!isChecksumValid) {
-        try {
-          await FileSystem.deleteAsync(result.uri, { idempotent: true });
-        } catch {}
-        throw new Error('Validazione checksum SHA-256 fallita: il file scaricato è corrotto o incompleto');
-      }
-    }
-
-    return result.uri;
   }
 
   /**
-   * Verify SHA-256 checksum of a downloaded APK file.
+   * Verify SHA-256 checksum of a downloaded APK file using native streaming hashing.
+   * Fail-closed whenever expectedSha256 is provided and verification cannot be completed.
    */
   async verifyApkChecksum(fileUri: string, expectedSha256?: string): Promise<boolean> {
     if (!expectedSha256 || !expectedSha256.trim()) {
       return true;
     }
+
     const cleanExpected = expectedSha256.trim().toLowerCase();
-    if (fileUri.startsWith('/mock/')) {
-      return true;
+    if (!SHA256_HEX_REGEX.test(cleanExpected)) {
+      console.warn('[UpdaterService] Invalid expected SHA-256 format');
+      return false;
     }
+
+    if (!fileUri || typeof fileUri !== 'string' || !fileUri.trim()) {
+      console.warn('[UpdaterService] Missing file URI for SHA-256 verification');
+      return false;
+    }
+
+    const computeSha256 = KuroDeviceControls?.computeFileSha256;
+    if (typeof computeSha256 !== 'function') {
+      console.warn(
+        '[UpdaterService] Native streaming SHA-256 verifier unavailable; rejecting APK (fail-closed)'
+      );
+      return false;
+    }
+
     try {
-      if (
-        typeof FileSystem.readAsStringAsync === 'function' &&
-        typeof globalThis !== 'undefined' &&
-        (globalThis as any).crypto?.subtle
-      ) {
-        const base64Content = await FileSystem.readAsStringAsync(fileUri, {
-          encoding: (FileSystem as any).EncodingType?.Base64 || 'base64',
-        });
-        if (!base64Content) return false;
-        const bytes = base64ToUint8Array(base64Content);
-        const digestBuffer = await (globalThis as any).crypto.subtle.digest('SHA-256', bytes);
-        const hashArray = Array.from(new Uint8Array(digestBuffer));
-        const hashHex = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-        return hashHex.toLowerCase() === cleanExpected;
+      const computed = await computeSha256.call(KuroDeviceControls, fileUri);
+      if (typeof computed !== 'string') {
+        console.warn('[UpdaterService] Native SHA-256 verifier returned non-string result');
+        return false;
       }
-      return true;
+      const cleanComputed = computed.trim().toLowerCase();
+      if (!SHA256_HEX_REGEX.test(cleanComputed)) {
+        console.warn('[UpdaterService] Native SHA-256 verifier returned invalid digest format');
+        return false;
+      }
+      return cleanComputed === cleanExpected;
     } catch (err) {
-      console.warn('[UpdaterService] Failed to compute or verify SHA-256 checksum, allowing installation:', err);
-      return true;
+      console.warn('[UpdaterService] Failed to compute or verify SHA-256 checksum (fail-closed):', err);
+      return false;
     }
   }
 
@@ -690,13 +838,17 @@ class UpdaterServiceImpl {
    * Cancel active download if running.
    */
   async cancelDownload(): Promise<void> {
-    if (this.activeDownloadResumable) {
+    if (this.isDownloading) {
+      this.isCancelRequested = true;
+    }
+    const resumable = this.activeDownloadResumable;
+    this.activeDownloadResumable = null;
+    if (resumable) {
       try {
-        await this.activeDownloadResumable.pauseAsync();
+        await resumable.pauseAsync();
       } catch (err) {
         console.warn('[UpdaterService] Error pausing download:', err);
       }
-      this.activeDownloadResumable = null;
     }
   }
 

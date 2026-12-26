@@ -7,6 +7,12 @@ import type {
 import type { KuroDeviceControlsEvents } from './KuroDeviceControlsModule';
 
 class KuroDeviceControlsWebModule extends NativeModule<KuroDeviceControlsEvents> {
+  getSupportedAbis(): string[] {
+    return [];
+  }
+  async computeFileSha256(_fileUri: string): Promise<string> {
+    throw new Error('computeFileSha256 is not supported on web');
+  }
   getSystemVolumeInfo(): SystemVolumeInfo {
     return { volume: 1.0, currentStep: 15, maxSteps: 15 };
   }

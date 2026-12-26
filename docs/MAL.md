@@ -168,8 +168,8 @@ tests/
 
 1. **Comandi di validazione**:
    ```bash
-   # Suite dedicata MAL API v2 + parità KuroSync (_kurosync_ref) + static checks
-   node --experimental-strip-types --loader ./tests/test-loader.mjs tests/mal-verification.test.ts
+   # Suite dedicata MAL API v2 + parità KuroSync (_KuroTV_S_ref) + static checks
+   npm run test:mal
 
    # Suite principale & controllo tipi / lint
    npm test

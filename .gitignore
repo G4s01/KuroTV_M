@@ -34,7 +34,7 @@ google-services.json
 GoogleService-Info.plist
 
 # Android
-android/
+/android/
 .gradle/
 .kotlin/
 build/
@@ -98,9 +98,5 @@ coverage/
 !.vscode/settings.json
 !.vscode/extensions.json
 
-_kurosync_ref/
-_kurosync_ref/
 _KuroTV_S_ref/
 _KuroTV_D_ref/
-_KuroTV_S_ref/
-_KuroTV_S_ref/

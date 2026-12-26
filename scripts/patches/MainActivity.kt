@@ -24,8 +24,11 @@ class MainActivity : ReactActivity() {
       }
       lastBackPressTime = now
       isEnabled = false
-      onBackPressed()
-      isEnabled = true
+      try {
+        onBackPressed()
+      } finally {
+        isEnabled = true
+      }
     }
   }
 

@@ -8,7 +8,6 @@ import {
   ActivityIndicator,
   ScrollView,
 } from 'react-native';
-import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { settingsStyles as styles } from './settings.styles';
@@ -33,7 +32,6 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
   onClose,
   onSuccess,
 }) => {
-  const router = useRouter();
   const [activeTab, setActiveTab] = useState<'choose' | 'qr' | 'manual'>(initialTab);
   const [isScannerOpen, setIsScannerOpen] = useState(() => initialTab === 'qr');
 
@@ -92,8 +90,6 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
       if (saved) {
         setServerUrl(saved);
         serverUrlRef.current = saved;
-      } else {
-        serverUrlRef.current = serverUrl;
       }
       setManualInputKey((k) => k + 1);
     } else {
@@ -758,7 +754,7 @@ export const SyncConnectModal: React.FC<SyncConnectModalProps> = React.memo(({
                 <View style={{ gap: 14 }}>
                   <View style={styles.netflixProfileHeader}>
                     <Text style={[styles.netflixProfileHeaderSubtitle, { color: theme.colors.textMuted }]}>
-                      SELEZIONA IL TUO PROFILO PER FINALIZZARE L'ACCESSO
+                      SELEZIONA IL TUO PROFILO PER FINALIZZARE L&apos;ACCESSO
                     </Text>
                   </View>
 

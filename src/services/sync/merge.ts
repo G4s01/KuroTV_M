@@ -1,3 +1,4 @@
+import { normalizePlayerTapDelayMs } from '../storage/schema';
 import {
   APP_THEME_FAMILIES,
   normalizeConfirmSingleEpisodeDownload,
@@ -22,6 +23,10 @@ import {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeTombstoneKey(type: string, key: string): string {
+  return `${type}:${String(key ?? '').trim().toLowerCase()}`;
 }
 
 /**
@@ -145,28 +150,34 @@ export function mergeLocalAndRemote(
   knownTombstones?: Array<{ type: string; key: string; deletedAt?: number }>
 ): MergeResult {
   const tombstoneMap = new Map<string, number>();
+  const recordTombstone = (type: string, key: string, deletedAt: unknown): void => {
+    if (!type || !key) return;
+    if (typeof deletedAt !== 'number' || !Number.isFinite(deletedAt)) return;
+    const normKey = normalizeTombstoneKey(type, key);
+    const prev = tombstoneMap.get(normKey);
+    tombstoneMap.set(normKey, prev === undefined ? deletedAt : Math.max(prev, deletedAt));
+  };
+  const getTombstone = (type: string, key: string): number | undefined => {
+    return tombstoneMap.get(normalizeTombstoneKey(type, key));
+  };
+
   for (const t of knownTombstones || []) {
     if (t?.type && t?.key) {
-      tombstoneMap.set(`${t.type}:${t.key}`, t.deletedAt || 0);
-      if (t.type === 'search_history') {
-        tombstoneMap.set(`search_history:${t.key.trim().toLowerCase()}`, t.deletedAt || 0);
-      }
+      recordTombstone(t.type, t.key, t.deletedAt ?? 0);
     }
   }
   for (const t of remote.tombstones || []) {
-    tombstoneMap.set(`${t.type}:${t.key}`, t.deletedAt);
-    if (t.type === 'search_history') {
-      tombstoneMap.set(`search_history:${t.key.trim().toLowerCase()}`, t.deletedAt);
+    if (t?.type && t?.key) {
+      recordTombstone(t.type, t.key, t.deletedAt);
     }
   }
   for (const d of localDeletions || []) {
     if (!d?.type || !d?.key) continue;
-    const time = d.deletedAt || Date.now();
-    const existing = tombstoneMap.get(`${d.type}:${d.key}`);
-    tombstoneMap.set(`${d.type}:${d.key}`, Math.max(existing || 0, time));
-    if (d.type === 'search_history') {
-      tombstoneMap.set(`search_history:${d.key.trim().toLowerCase()}`, Math.max(existing || 0, time));
-    }
+    const delTime =
+      typeof d.deletedAt === 'number' && Number.isFinite(d.deletedAt) && d.deletedAt > 0
+        ? d.deletedAt
+        : Date.now();
+    recordTombstone(d.type, d.key, delTime);
   }
 
   let appliedDeletions = 0;
@@ -177,7 +188,7 @@ export function mergeLocalAndRemote(
   // --------------------------------------------------------------------------
   const favMap = new Map<string, AnimeItem>();
   for (const item of local.favorites || []) {
-    const tomb = tombstoneMap.get(`favorite:${item.id}`);
+    const tomb = getTombstone('favorite', item.id);
     if (tomb !== undefined && (item.updatedAt || 0) <= tomb) {
       appliedDeletions++;
     } else {
@@ -186,7 +197,7 @@ export function mergeLocalAndRemote(
   }
 
   for (const item of remote.deltas?.favorites || []) {
-    const tomb = tombstoneMap.get(`favorite:${item.id}`);
+    const tomb = getTombstone('favorite', item.id);
     if (tomb !== undefined && (item.updatedAt || 0) <= tomb) {
       continue;
     }
@@ -202,7 +213,7 @@ export function mergeLocalAndRemote(
   // --------------------------------------------------------------------------
   const cwMap = new Map<string, ContinueWatchingItem>();
   for (const item of local.continueWatching || []) {
-    const tomb = tombstoneMap.get(`continue_watching:${item.animeId}`);
+    const tomb = getTombstone('continue_watching', item.animeId);
     if (tomb !== undefined && (item.updatedAt || 0) <= tomb) {
       appliedDeletions++;
     } else {
@@ -211,7 +222,7 @@ export function mergeLocalAndRemote(
   }
 
   for (const item of remote.deltas?.continueWatching || []) {
-    const tomb = tombstoneMap.get(`continue_watching:${item.animeId}`);
+    const tomb = getTombstone('continue_watching', item.animeId);
     if (tomb !== undefined && (item.updatedAt || 0) <= tomb) {
       continue;
     }
@@ -286,7 +297,7 @@ export function mergeLocalAndRemote(
   const whMap = new Map<string, WatchHistoryItem>();
   for (const item of local.watchHistory || []) {
     const key = `${item.animeId}:${item.episodeNumber}`;
-    const tomb = tombstoneMap.get(`watch_history:${key}`);
+    const tomb = getTombstone('watch_history', key);
     if (tomb !== undefined && (item.updatedAt || 0) <= tomb) {
       appliedDeletions++;
     } else {
@@ -296,7 +307,7 @@ export function mergeLocalAndRemote(
 
   for (const item of remote.deltas?.watchHistory || []) {
     const key = `${item.animeId}:${item.episodeNumber}`;
-    const tomb = tombstoneMap.get(`watch_history:${key}`);
+    const tomb = getTombstone('watch_history', key);
     if (tomb !== undefined && (item.updatedAt || 0) <= tomb) {
       continue;
     }
@@ -316,7 +327,7 @@ export function mergeLocalAndRemote(
   const wpMap = new Map<string, WatchProgressItem>();
   for (const item of local.watchProgress || []) {
     const key = `${item.animeId}:${item.episodeNumber}`;
-    const tomb = tombstoneMap.get(`watch_progress:${key}`);
+    const tomb = getTombstone('watch_progress', key);
     if (tomb !== undefined && (item.updatedAt || 0) <= tomb) {
       appliedDeletions++;
     } else {
@@ -326,7 +337,7 @@ export function mergeLocalAndRemote(
 
   for (const item of remote.deltas?.watchProgress || []) {
     const key = `${item.animeId}:${item.episodeNumber}`;
-    const tomb = tombstoneMap.get(`watch_progress:${key}`);
+    const tomb = getTombstone('watch_progress', key);
     if (tomb !== undefined && (item.updatedAt || 0) <= tomb) {
       continue;
     }
@@ -372,6 +383,9 @@ export function mergeLocalAndRemote(
         sharedSettings[key] = value;
       }
     }
+  }
+  if ('playerTapDelayMs' in sharedSettings && sharedSettings.playerTapDelayMs !== undefined) {
+    sharedSettings.playerTapDelayMs = normalizePlayerTapDelayMs(sharedSettings.playerTapDelayMs);
   }
   if (
     'malSettings' in sharedSettings &&
@@ -437,9 +451,7 @@ export function mergeLocalAndRemote(
   const searchHistoryMap = new Map<string, SearchHistoryItem>();
   for (const s of local.searchHistory || []) {
     const queryKey = s.query.trim().toLowerCase();
-    const tomb =
-      tombstoneMap.get(`search_history:${s.query}`) ??
-      tombstoneMap.get(`search_history:${queryKey}`);
+    const tomb = getTombstone('search_history', s.query);
     if (tomb !== undefined && (s.timestamp || 0) <= tomb) {
       appliedDeletions++;
     } else {
@@ -449,9 +461,7 @@ export function mergeLocalAndRemote(
 
   for (const s of remote.deltas?.searchHistory || []) {
     const queryKey = s.query.trim().toLowerCase();
-    const tomb =
-      tombstoneMap.get(`search_history:${s.query}`) ??
-      tombstoneMap.get(`search_history:${queryKey}`);
+    const tomb = getTombstone('search_history', s.query);
     if (tomb !== undefined && (s.timestamp || 0) <= tomb) {
       continue;
     }
@@ -479,9 +489,8 @@ export function mergeLocalAndRemote(
   // 7. MAL Auth Credentials (per-profile LWW + 'mal_auth' tombstone dominance)
   // --------------------------------------------------------------------------
   const malTombTimes = [
-    tombstoneMap.get('mal_auth:default'),
-    tombstoneMap.get('mal_auth:malAuth'),
-    tombstoneMap.get('mal_auth:malauth'),
+    getTombstone('mal_auth', 'default'),
+    getTombstone('mal_auth', 'malAuth'),
   ].filter((t): t is number => typeof t === 'number');
   const malAuthTomb = malTombTimes.length > 0 ? Math.max(...malTombTimes) : undefined;
 

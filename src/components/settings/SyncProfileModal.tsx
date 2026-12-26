@@ -47,11 +47,45 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
   const [createInputKey, setCreateInputKey] = useState(0);
   const [hasProfileName, setHasProfileName] = useState(false);
   const profileNameRef = useRef('');
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const onProposeLoginRef = useRef(onProposeLogin);
+  onProposeLoginRef.current = onProposeLogin;
 
   const primaryContrast = getContrastTextColor(theme.colors.primary);
   const warningColor = theme.colors.warning || '#F59E0B';
   const errorColor = theme.colors.error || '#EF4444';
   const isBusy = Boolean(switchingProfileId) || isCreating;
+
+  const loadProfiles = React.useCallback(async (): Promise<boolean> => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    setIsProxyBlocked(false);
+    setIsPausedPrompt(false);
+    setRetryFeedback(null);
+    try {
+      const res = await SyncManager.listProfilesWithRetries(2, (attempt, max) => {
+        setRetryFeedback(`Connessione a KuroSync... (tentativo ${attempt} di ${max})`);
+      });
+      if (res.ok) {
+        setProfiles(res.profiles);
+        return true;
+      }
+      setIsProxyBlocked(Boolean(res.isProxyBlocked));
+      setErrorMsg(res.error || 'Impossibile recuperare i profili');
+      if (res.wasLoggedOut) {
+        onCloseRef.current();
+        onProposeLoginRef.current?.();
+      }
+      return false;
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Impossibile recuperare i profili');
+      return false;
+    } finally {
+      setIsLoading(false);
+      setRetryFeedback(null);
+    }
+  }, []);
 
   useEffect(() => {
     if (visible) {
@@ -71,37 +105,7 @@ export const SyncProfileModal: React.FC<SyncProfileModalProps> = React.memo(({
         loadProfiles();
       }
     }
-  }, [visible]);
-
-  const loadProfiles = async (): Promise<boolean> => {
-    setIsLoading(true);
-    setErrorMsg(null);
-    setIsProxyBlocked(false);
-    setIsPausedPrompt(false);
-    setRetryFeedback(null);
-    try {
-      const res = await SyncManager.listProfilesWithRetries(2, (attempt, max) => {
-        setRetryFeedback(`Connessione a KuroSync... (tentativo ${attempt} di ${max})`);
-      });
-      if (res.ok) {
-        setProfiles(res.profiles);
-        return true;
-      }
-      setIsProxyBlocked(Boolean(res.isProxyBlocked));
-      setErrorMsg(res.error || 'Impossibile recuperare i profili');
-      if (res.wasLoggedOut) {
-        onClose();
-        onProposeLogin?.();
-      }
-      return false;
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Impossibile recuperare i profili');
-      return false;
-    } finally {
-      setIsLoading(false);
-      setRetryFeedback(null);
-    }
-  };
+  }, [visible, loadProfiles]);
 
   const handleSelect = async (profile: ProfileItem) => {
     if (isBusy) return;

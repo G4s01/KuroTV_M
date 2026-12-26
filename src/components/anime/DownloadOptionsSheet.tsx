@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  StyleSheet,
   Text,
   View,
   Pressable,
@@ -16,11 +15,12 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
-import { oledTheme, useTheme, getContrastTextColor } from '@/theme';
+import { useTheme, getContrastTextColor } from '@/theme';
 import { useResponsiveLayout } from '@/hooks';
 import { useBottomSheetDragDismiss } from '@/components/useBottomSheetDragDismiss';
 import type { EpisodeBatch } from '@/components/BatchBottomSheet';
 import type { Episode } from '@/types';
+import { downloadOptionsSheetStyles as styles } from './download-options-sheet.styles';
 
 type DownloadMenuStep = 'menu' | 'batch' | 'range';
 
@@ -129,6 +129,10 @@ export const DownloadOptionsSheet: React.FC<DownloadOptionsSheetProps> = ({
 
   const [startText, setStartText] = React.useState(String(minEpisode));
   const [endText, setEndText] = React.useState(String(maxEpisode));
+  const startTextRef = React.useRef(String(minEpisode));
+  const endTextRef = React.useRef(String(maxEpisode));
+  const [startInputKey, setStartInputKey] = React.useState(0);
+  const [endInputKey, setEndInputKey] = React.useState(0);
 
   // Reset sub-menu, pre-selected batch, and range defaults whenever modal opens
   React.useEffect(() => {
@@ -142,8 +146,14 @@ export const DownloadOptionsSheet: React.FC<DownloadOptionsSheetProps> = ({
         initialSet.add(batches[0].id);
       }
       setSelectedBatchIds(initialSet);
-      setStartText(String(minEpisode));
-      setEndText(String(maxEpisode));
+      const minStr = String(minEpisode);
+      const maxStr = String(maxEpisode);
+      startTextRef.current = minStr;
+      endTextRef.current = maxStr;
+      setStartText(minStr);
+      setEndText(maxStr);
+      setStartInputKey((k) => k + 1);
+      setEndInputKey((k) => k + 1);
     }
   }, [isVisible, batches, currentBatchId, minEpisode, maxEpisode]);
 
@@ -223,24 +233,40 @@ export const DownloadOptionsSheet: React.FC<DownloadOptionsSheetProps> = ({
   const stepStart = (delta: number) => {
     Haptics.selectionAsync().catch(() => {});
     const next = clampEpisode(parsedStart + delta);
-    setStartText(String(next));
+    const nextStr = String(next);
+    startTextRef.current = nextStr;
+    setStartText(nextStr);
+    setStartInputKey((k) => k + 1);
     if (next > parsedEnd) {
-      setEndText(String(next));
+      endTextRef.current = nextStr;
+      setEndText(nextStr);
+      setEndInputKey((k) => k + 1);
     }
   };
 
   const stepEnd = (delta: number) => {
     Haptics.selectionAsync().catch(() => {});
     const next = clampEpisode(parsedEnd + delta);
-    setEndText(String(next));
+    const nextStr = String(next);
+    endTextRef.current = nextStr;
+    setEndText(nextStr);
+    setEndInputKey((k) => k + 1);
     if (next < parsedStart) {
-      setStartText(String(next));
+      startTextRef.current = nextStr;
+      setStartText(nextStr);
+      setStartInputKey((k) => k + 1);
     }
   };
 
   const normalizeRangeInputs = () => {
-    setStartText(String(parsedStart));
-    setEndText(String(parsedEnd));
+    const startNorm = String(parsedStart);
+    const endNorm = String(parsedEnd);
+    startTextRef.current = startNorm;
+    endTextRef.current = endNorm;
+    setStartText(startNorm);
+    setEndText(endNorm);
+    setStartInputKey((k) => k + 1);
+    setEndInputKey((k) => k + 1);
   };
 
   const handleConfirmBatchDownload = () => {
@@ -744,8 +770,13 @@ export const DownloadOptionsSheet: React.FC<DownloadOptionsSheetProps> = ({
                     </Pressable>
 
                     <TextInput
-                      value={startText}
-                      onChangeText={(txt) => setStartText(txt.replace(/[^0-9]/g, ''))}
+                      key={startInputKey}
+                      defaultValue={startTextRef.current}
+                      onChangeText={(txt) => {
+                        const cleaned = txt.replace(/[^0-9]/g, '');
+                        startTextRef.current = cleaned;
+                        setStartText(cleaned);
+                      }}
                       onBlur={normalizeRangeInputs}
                       onSubmitEditing={normalizeRangeInputs}
                       keyboardType="number-pad"
@@ -814,8 +845,13 @@ export const DownloadOptionsSheet: React.FC<DownloadOptionsSheetProps> = ({
                     </Pressable>
 
                     <TextInput
-                      value={endText}
-                      onChangeText={(txt) => setEndText(txt.replace(/[^0-9]/g, ''))}
+                      key={endInputKey}
+                      defaultValue={endTextRef.current}
+                      onChangeText={(txt) => {
+                        const cleaned = txt.replace(/[^0-9]/g, '');
+                        endTextRef.current = cleaned;
+                        setEndText(cleaned);
+                      }}
                       onBlur={normalizeRangeInputs}
                       onSubmitEditing={normalizeRangeInputs}
                       keyboardType="number-pad"
@@ -879,246 +915,3 @@ export const DownloadOptionsSheet: React.FC<DownloadOptionsSheetProps> = ({
     </Modal>
   );
 };
-
-const styles = StyleSheet.create({
-  modalOverlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
-  },
-  backdrop: {
-    ...StyleSheet.absoluteFill,
-  },
-  sheetContainer: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    borderTopWidth: 1,
-    borderLeftWidth: 1,
-    borderRightWidth: 1,
-    paddingTop: 2,
-  },
-  dragStripArea: {
-    width: '100%',
-    minHeight: 44,
-    paddingTop: 14,
-    paddingBottom: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dragIndicator: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
-  },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 14,
-  },
-  headerLeftGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    flex: 1,
-    minWidth: 0,
-  },
-  backBtn: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginLeft: -12,
-  },
-  title: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    fontFamily: oledTheme.typography.title.fontFamily,
-    textTransform: 'uppercase',
-    letterSpacing: 1,
-    flexShrink: 1,
-  },
-  closeBtn: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: -10,
-  },
-  menuList: {
-    gap: 10,
-  },
-  menuCaption: {
-    fontSize: 11,
-    fontWeight: 'bold',
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    textTransform: 'uppercase',
-    letterSpacing: 0.7,
-    marginBottom: 2,
-  },
-  menuCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: oledTheme.radius.md,
-    borderWidth: 1,
-    minHeight: 62,
-    gap: 12,
-  },
-  menuIconBox: {
-    width: 40,
-    height: 40,
-    borderRadius: oledTheme.radius.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  menuTextCol: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  menuCardTitle: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  menuCardSubtitle: {
-    fontSize: 11,
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    textTransform: 'uppercase',
-  },
-  batchStepContainer: {
-    gap: 12,
-  },
-  batchStatusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  batchStatusText: {
-    fontSize: 11,
-    fontWeight: 'bold',
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    flexShrink: 1,
-  },
-  selectAllChip: {
-    paddingHorizontal: 12,
-    minHeight: 36,
-    borderRadius: oledTheme.radius.full,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  selectAllChipText: {
-    fontSize: 11,
-    fontWeight: 'bold',
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    textTransform: 'uppercase',
-  },
-  batchGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    paddingBottom: 4,
-  },
-  batchItem: {
-    width: '48.2%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    borderRadius: oledTheme.radius.md,
-    borderWidth: 1,
-    minHeight: 54,
-    gap: 6,
-  },
-  batchItemInfo: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  batchText: {
-    fontSize: 13,
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-  },
-  batchSubText: {
-    fontSize: 10,
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    textTransform: 'uppercase',
-  },
-  rangeStepContainer: {
-    gap: 12,
-  },
-  rangeInputsRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  rangeFieldCard: {
-    flex: 1,
-    borderRadius: oledTheme.radius.md,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 8,
-    gap: 6,
-  },
-  stepperLabel: {
-    fontSize: 10,
-    fontWeight: 'bold',
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    letterSpacing: 0.8,
-    textAlign: 'center',
-  },
-  stepperControls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  stepperBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: oledTheme.radius.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepperInput: {
-    flex: 1,
-    minWidth: 36,
-    height: 44,
-    fontSize: 15,
-    fontWeight: 'bold',
-    fontFamily: oledTheme.typography.title.fontFamily,
-    textAlign: 'center',
-    paddingVertical: 0,
-  },
-  primaryDownloadBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    minHeight: 48,
-    borderRadius: oledTheme.radius.md,
-    paddingHorizontal: 14,
-    marginTop: 2,
-  },
-  primaryDownloadBtnText: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    fontFamily: oledTheme.typography.caption.fontFamily,
-    letterSpacing: 0.7,
-    textTransform: 'uppercase',
-  },
-  disabledBtn: {
-    opacity: 0.4,
-  },
-});

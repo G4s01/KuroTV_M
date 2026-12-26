@@ -39,6 +39,10 @@ interface LocalWatchedSeriesSummary {
   latestUpdatedAt: number;
 }
 
+const NORMAL_FLUSH_DELAY_MS = 150;
+const BASE_RATE_LIMIT_BACKOFF_MS = 1000;
+const MAX_RATE_LIMIT_BACKOFF_MS = 30000;
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -437,10 +441,15 @@ class MalSyncServiceClass {
   private sessionAutoSyncedKeys = new Set<string>();
   private lastSessionMarker = '';
   private flushInFlight: Promise<{ flushed: number; remaining: number }> | null = null;
+  private sleepFn: (ms: number) => Promise<void> = sleep;
 
   clearSessionAutoSyncCacheForTest(): void {
     this.sessionAutoSyncedKeys.clear();
     this.lastSessionMarker = '';
+  }
+
+  setSleepForTest(fn?: ((ms: number) => Promise<void>) | null): void {
+    this.sleepFn = fn || sleep;
   }
 
   handleSyncScopeChanged(): void {
@@ -760,6 +769,8 @@ class MalSyncServiceClass {
       return { status: 'skipped_already_ahead' };
     }
 
+    // Insert dedup key synchronously before awaiting PATCH so concurrent completions cannot double-send
+    this.sessionAutoSyncedKeys.add(dedupKey);
     try {
       await MalClient.updateAnimeListStatus(normalizedMalId, {
         status: targetStatus,
@@ -770,7 +781,6 @@ class MalSyncServiceClass {
           numEpisodes: knownTotal ?? 0,
         },
       });
-      this.sessionAutoSyncedKeys.add(dedupKey);
       this.removeSatisfiedPendingUpdates([{ malId: normalizedMalId, watchedEpisodes: targetEpisodes }]);
       setMalLastSyncTime(Date.now());
       return { status: 'synced', targetStatus, targetEpisodes };
@@ -781,17 +791,21 @@ class MalSyncServiceClass {
       }
 
       // Network, timeout, 429, or 5xx -> enqueue offline without clearing session
-      this.sessionAutoSyncedKeys.add(dedupKey);
-      this.enqueuePendingUpdate({
-        malId: normalizedMalId,
-        animeId: params.animeId,
-        title: params.title || cached?.title,
-        status: targetStatus,
-        watchedEpisodes: targetEpisodes,
-        totalEpisodes: knownTotal,
-        isOngoingSeries: isOngoing,
-        updatedAt: Date.now(),
-      });
+      try {
+        this.enqueuePendingUpdate({
+          malId: normalizedMalId,
+          animeId: params.animeId,
+          title: params.title || cached?.title,
+          status: targetStatus,
+          watchedEpisodes: targetEpisodes,
+          totalEpisodes: knownTotal,
+          isOngoingSeries: isOngoing,
+          updatedAt: Date.now(),
+        });
+      } catch (persistErr) {
+        this.sessionAutoSyncedKeys.delete(dedupKey);
+        throw persistErr;
+      }
       return { status: 'queued', targetStatus, targetEpisodes };
     }
   }
@@ -821,6 +835,7 @@ class MalSyncServiceClass {
     queue: MalPendingUpdate[]
   ): Promise<{ flushed: number; remaining: number }> {
     let flushed = 0;
+    let rateLimitHits = 0;
     const satisfied: Array<{ malId: number; watchedEpisodes: number }> = [];
 
     for (let i = 0; i < queue.length; i++) {
@@ -847,13 +862,31 @@ class MalSyncServiceClass {
           },
         });
         flushed++;
+        rateLimitHits = 0;
         satisfied.push({ malId: item.malId, watchedEpisodes: item.watchedEpisodes });
         if (i + 1 < queue.length) {
-          await sleep(150);
+          await this.sleepFn(NORMAL_FLUSH_DELAY_MS);
         }
       } catch (err: any) {
         if (err instanceof MalApiError && err.isAuthError) {
           break;
+        }
+        if (err instanceof MalApiError && (err.isRateLimit || err.status === 429)) {
+          rateLimitHits += 1;
+          if (i + 1 >= queue.length) {
+            break;
+          }
+          if (typeof err.retryAfterMs === 'number' && err.retryAfterMs > MAX_RATE_LIMIT_BACKOFF_MS) {
+            break;
+          }
+          const backoffMs =
+            typeof err.retryAfterMs === 'number'
+              ? Math.max(NORMAL_FLUSH_DELAY_MS, Math.min(MAX_RATE_LIMIT_BACKOFF_MS, err.retryAfterMs))
+              : Math.min(
+                  MAX_RATE_LIMIT_BACKOFF_MS,
+                  BASE_RATE_LIMIT_BACKOFF_MS * Math.pow(2, rateLimitHits - 1)
+                );
+          await this.sleepFn(backoffMs);
         }
       }
     }

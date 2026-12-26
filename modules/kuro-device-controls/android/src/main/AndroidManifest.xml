@@ -1,0 +1,20 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <queries>
+    <package android:name="com.miui.powerkeeper" />
+    <package android:name="com.miui.securitycenter" />
+    <intent>
+      <action android:name="android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL" />
+      <data android:scheme="package" />
+    </intent>
+    <intent>
+      <action android:name="android.settings.APP_BATTERY_SETTINGS" />
+      <data android:scheme="package" />
+    </intent>
+    <intent>
+      <action android:name="miui.intent.action.POWER_HIDE_MODE_APP_LIST" />
+    </intent>
+    <intent>
+      <action android:name="android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS" />
+    </intent>
+  </queries>
+</manifest>

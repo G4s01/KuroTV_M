@@ -18,6 +18,7 @@ export interface DownloadItem {
   createdAt: number;
   completedAt?: number;
   resumableState?: string;
+  preferredServerId?: string;
 }
 
 export interface DownloadSettings {

@@ -14,6 +14,32 @@ export interface ParsedAnimeWorldDeepLink {
 const CUSTOM_SCHEME_REGEX = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/\/*/;
 const ACTION_HOSTS_AND_SEGMENTS = new Set(['sync', 'connect', 'pair', 'kurosync']);
 const ANIMEWORLD_HOST_REGEX = /^(?:[a-z0-9-]+\.)*animeworld\.[a-z]{2,}(?:\.[a-z]{2,})?$/i;
+const KUROSYNC_WEB_ACTION_PATH_REGEX = /^\/(?:pair|connect)\/?$/i;
+
+function pickFirstNonEmptyString(...values: unknown[]): string {
+  for (const val of values) {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return '';
+}
+
+function sanitizeHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return undefined;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    if (!parsed.hostname) return undefined;
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
 
 function safeDecodeParam(value: string): string {
   try {
@@ -147,10 +173,14 @@ export function parseKuroSyncDeepLink(deepLink: string): ParsedKuroSyncDeepLink 
     try {
       const data = JSON.parse(cleanLink);
       if (data && typeof data === 'object') {
-        const url = (data.url || data.serverUrl || data.baseUrl || '')?.trim() || undefined;
-        const token = (data.token || data.deviceToken || '')?.trim() || undefined;
-        const profile = (data.profile || data.profileId || '')?.trim() || undefined;
-        const rawCode = (data.code || data.pairCode || '')?.trim();
+        const trimmedRawUrl = pickFirstNonEmptyString(data.url, data.serverUrl, data.baseUrl);
+        const url = trimmedRawUrl ? sanitizeHttpUrl(trimmedRawUrl) : undefined;
+        if (trimmedRawUrl && !url) {
+          return null;
+        }
+        const token = pickFirstNonEmptyString(data.token, data.deviceToken) || undefined;
+        const profile = pickFirstNonEmptyString(data.profile, data.profileId) || undefined;
+        const rawCode = pickFirstNonEmptyString(data.code, data.pairCode);
         const code = rawCode ? rawCode.toUpperCase() : undefined;
         if (url || token || code || profile) {
           return { url, token, profile, code };
@@ -161,66 +191,67 @@ export function parseKuroSyncDeepLink(deepLink: string): ParsedKuroSyncDeepLink 
     }
   }
 
-  // 2. Validate prefix or query parameters
+  // 2. Validate prefix: allow KuroSync/KuroTV custom schemes or strict HTTP(S) /pair|/connect web console links
   const scheme = getSchemeName(cleanLink);
   const isCustomScheme = scheme === 'kurosync' || scheme === 'kurotv';
-  const lower = cleanLink.toLowerCase();
-  const hasKnownParams =
-    lower.includes('url=') ||
-    lower.includes('endpoint=') ||
-    lower.includes('server=') ||
-    lower.includes('serverurl=') ||
-    lower.includes('baseurl=') ||
-    lower.includes('token=') ||
-    lower.includes('qrtoken=') ||
-    lower.includes('exchangetoken=') ||
-    lower.includes('code=') ||
-    lower.includes('paircode=') ||
-    lower.includes('/pair') ||
-    lower.includes('/connect');
+  const isStandardUrl = scheme === 'http' || scheme === 'https';
 
-  if (!isCustomScheme && !hasKnownParams) {
+  if (!isCustomScheme && !isStandardUrl) {
     return null;
   }
 
   try {
-    const isStandardUrl = /^https?:\/\//i.test(cleanLink);
     const urlToParse = isStandardUrl
       ? cleanLink
       : cleanLink.replace(CUSTOM_SCHEME_REGEX, 'https://dummy.local/');
 
     const parsed = new URL(urlToParse);
-    let url =
-      (
-        parsed.searchParams.get('url') ??
-        parsed.searchParams.get('endpoint') ??
-        parsed.searchParams.get('server') ??
-        parsed.searchParams.get('serverUrl') ??
-        parsed.searchParams.get('baseUrl') ??
-        ''
-      ).trim() || undefined;
+    const rawExplicitUrl = pickFirstNonEmptyString(
+      parsed.searchParams.get('url'),
+      parsed.searchParams.get('endpoint'),
+      parsed.searchParams.get('server'),
+      parsed.searchParams.get('serverUrl'),
+      parsed.searchParams.get('baseUrl')
+    );
 
-    // Infer server URL from origin if standard HTTP/HTTPS URL and no explicit url param was given
-    if (!url && isStandardUrl && parsed.origin && parsed.origin !== 'null') {
-      url = parsed.origin;
+    let url: string | undefined;
+    if (rawExplicitUrl) {
+      url = sanitizeHttpUrl(rawExplicitUrl);
+      if (!url) {
+        return null;
+      }
     }
 
     const token =
-      (
-        parsed.searchParams.get('token') ??
-        parsed.searchParams.get('qrToken') ??
-        parsed.searchParams.get('exchangeToken') ??
-        ''
-      ).trim() || undefined;
+      pickFirstNonEmptyString(
+        parsed.searchParams.get('token'),
+        parsed.searchParams.get('qrToken'),
+        parsed.searchParams.get('exchangeToken')
+      ) || undefined;
     const profile =
-      (parsed.searchParams.get('profile') ?? parsed.searchParams.get('profileId') ?? '').trim() ||
-      undefined;
-    const rawCode = (
-      parsed.searchParams.get('code') ??
-      parsed.searchParams.get('pairCode') ??
-      ''
-    ).trim();
+      pickFirstNonEmptyString(
+        parsed.searchParams.get('profile'),
+        parsed.searchParams.get('profileId')
+      ) || undefined;
+    const rawCode = pickFirstNonEmptyString(
+      parsed.searchParams.get('code'),
+      parsed.searchParams.get('pairCode')
+    );
     const code = rawCode ? rawCode.toUpperCase() : undefined;
+
+    if (isStandardUrl) {
+      const normalizedPath = (parsed.pathname || '/').toLowerCase();
+      if (!KUROSYNC_WEB_ACTION_PATH_REGEX.test(normalizedPath)) {
+        return null;
+      }
+      const isPairPath = normalizedPath.startsWith('/pair');
+      const isConnectPath = normalizedPath.startsWith('/connect');
+      if (isPairPath && !code) return null;
+      if (isConnectPath && !token) return null;
+      if (!url && parsed.origin && parsed.origin !== 'null') {
+        url = sanitizeHttpUrl(parsed.origin);
+      }
+    }
 
     if (!url && !token && !profile && !code) {
       return null;
@@ -229,13 +260,14 @@ export function parseKuroSyncDeepLink(deepLink: string): ParsedKuroSyncDeepLink 
     return { url, token, profile, code };
   } catch {
     // Fallback regex parsing
-    let url: string | undefined;
     const urlMatch = cleanLink.match(/[?&](?:url|endpoint|server|baseUrl|serverUrl)=([^&]+)/i);
-    if (urlMatch) {
-      url = safeDecodeParam(urlMatch[1]).trim() || undefined;
-    } else if (/^https?:\/\//i.test(cleanLink)) {
-      const originMatch = cleanLink.match(/^(https?:\/\/[^/?#]+)/i);
-      if (originMatch) url = originMatch[1];
+    const rawExplicitUrl = urlMatch ? safeDecodeParam(urlMatch[1]).trim() : '';
+    let url: string | undefined;
+    if (rawExplicitUrl) {
+      url = sanitizeHttpUrl(rawExplicitUrl);
+      if (!url) {
+        return null;
+      }
     }
 
     const tokenMatch = cleanLink.match(/[?&](?:token|qrToken|exchangeToken)=([^&]+)/i);
@@ -248,6 +280,20 @@ export function parseKuroSyncDeepLink(deepLink: string): ParsedKuroSyncDeepLink 
       : undefined;
     const rawCode = codeMatch ? safeDecodeParam(codeMatch[1]).trim() : '';
     const code = rawCode ? rawCode.toUpperCase() : undefined;
+
+    if (isStandardUrl) {
+      const parts = parseHttpUrlParts(cleanLink);
+      if (!parts || !KUROSYNC_WEB_ACTION_PATH_REGEX.test(parts.pathname)) {
+        return null;
+      }
+      const lowerPath = parts.pathname.toLowerCase();
+      if (lowerPath.startsWith('/pair') && !code) return null;
+      if (lowerPath.startsWith('/connect') && !token) return null;
+      if (!url) {
+        const originMatch = cleanLink.match(/^(https?:\/\/[^/?#]+)/i);
+        if (originMatch) url = sanitizeHttpUrl(originMatch[1]);
+      }
+    }
 
     if (!url && !token && !profile && !code) {
       return null;
@@ -300,13 +346,13 @@ export function isKuroSyncActionDeepLink(rawUrl: string): boolean {
     return true;
   }
 
-  const routePath = normalizeUrlForRouteExtraction(trimmed);
-  const firstSegment = getFirstRouteSegment(routePath);
-  if (ACTION_HOSTS_AND_SEGMENTS.has(firstSegment)) {
-    return true;
+  if (scheme === 'http' || scheme === 'https') {
+    return false;
   }
 
-  return trimmed.toLowerCase().includes('kurosync');
+  const routePath = normalizeUrlForRouteExtraction(trimmed);
+  const firstSegment = getFirstRouteSegment(routePath);
+  return ACTION_HOSTS_AND_SEGMENTS.has(firstSegment);
 }
 
 /**

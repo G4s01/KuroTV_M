@@ -24,13 +24,10 @@ import {
   type CustomThemePreset,
   type ThemeColors,
   type ThemeMode,
-  type ThemePaletteMeta,
   type ThemeTokenKey,
 } from './customPresets';
 
-export { getContrastTextColor };
 export type ThemeFamily = AppThemeFamily;
-export type { ThemePaletteMeta };
 
 export const FONT_MONO = Platform.select({
   ios: 'Menlo',
@@ -1699,10 +1696,6 @@ export function useUnistyles(): { theme: AppTheme; rt: typeof UnistylesRuntime }
   };
 }
 
-export function withUnistyles<P extends object>(Component: React.ComponentType<P>): React.ComponentType<P> {
-  return Component;
-}
-
 export const mq = {
   only: {
     width: (val: number) => val,
@@ -1722,32 +1715,6 @@ export const Orientation = {
   Portrait: 'portrait',
   Landscape: 'landscape',
 } as const;
-
-export const StatusBarStyle = {
-  Light: 'light',
-  Dark: 'dark',
-} as const;
-
-export const UnistyleDependency = {
-  Theme: 1,
-  ThemeName: 2,
-  AdaptiveThemes: 3,
-  Breakpoints: 4,
-  Breakpoint: 5,
-  ColorScheme: 6,
-  Dimensions: 7,
-  Orientation: 8,
-  ContentSizeCategory: 9,
-  Insets: 10,
-  StatusBar: 11,
-  NavigationBar: 12,
-} as const;
-
-export const Display: React.FC<{ children?: React.ReactNode; [key: string]: any }> = ({ children }) =>
-  React.createElement(React.Fragment, null, children);
-export const Hide: React.FC<{ children?: React.ReactNode; [key: string]: any }> = () => null;
-export const ScopedTheme: React.FC<{ children?: React.ReactNode; [key: string]: any }> = ({ children }) =>
-  React.createElement(React.Fragment, null, children);
 
 export function useStyles<T extends Record<string, any>>(
   stylesheet?: T | ((theme: AppTheme, rt: typeof UnistylesRuntime) => T)
@@ -1776,18 +1743,12 @@ export default {
   createStyleSheet,
   useStyles,
   useUnistyles,
-  withUnistyles,
   useTheme,
   ThemeProvider,
   ThemeContext,
   mq,
   ColorScheme,
   Orientation,
-  StatusBarStyle,
-  UnistyleDependency,
-  Display,
-  Hide,
-  ScopedTheme,
   oledTheme,
   darkTheme,
   lightTheme,

@@ -4,6 +4,42 @@
  * 100% compatible with Hermes, React Native, Android TV, and Web browsers.
  */
 
+import {
+  APP_THEME_FAMILIES,
+  CUSTOM_THEME_PRESET_IDS,
+  DEFAULT_THEME_SETTINGS,
+  MAX_CUSTOM_THEMES,
+  createCustomThemeEntry,
+  createCustomThemeId,
+  createDefaultThemeSettings,
+  getUserCustomThemeById,
+  normalizeThemeSettings,
+  parseThemePaletteJson,
+  resolveThemeColors,
+  sanitizeCustomThemeColors,
+  sanitizeCustomThemeName,
+  sanitizeCustomThemes,
+  serializeThemePaletteJson,
+  type AppThemeFamily,
+  type AppThemeMode,
+  type CustomThemeEntry,
+  type ThemeColors,
+  type ThemeSettings,
+} from '../../theme/customPresets';
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  EPISODE_CHECK_INTERVAL_VALUES,
+  UPDATE_CHECK_INTERVAL_VALUES,
+  formatIntervalLabel,
+  formatIntervalShort,
+  normalizeEpisodeCheckInterval,
+  normalizeNotificationSettings,
+  normalizeUpdateCheckInterval,
+  type EpisodeCheckIntervalMinutes,
+  type NotificationSettings,
+  type UpdateCheckIntervalMinutes,
+} from '../notifications/types';
+
 // ============================================================================
 // Domain Entity Interfaces (Matching KuroTV_M MMKV Schemas)
 // ============================================================================
@@ -169,42 +205,6 @@ export function normalizeMalSettings(value: unknown): MalSettings {
     audioPreference,
   };
 }
-
-import {
-  APP_THEME_FAMILIES,
-  CUSTOM_THEME_PRESET_IDS,
-  DEFAULT_THEME_SETTINGS,
-  MAX_CUSTOM_THEMES,
-  createCustomThemeEntry,
-  createCustomThemeId,
-  createDefaultThemeSettings,
-  getUserCustomThemeById,
-  normalizeThemeSettings,
-  parseThemePaletteJson,
-  resolveThemeColors,
-  sanitizeCustomThemeColors,
-  sanitizeCustomThemeName,
-  sanitizeCustomThemes,
-  serializeThemePaletteJson,
-  type AppThemeFamily,
-  type AppThemeMode,
-  type CustomThemeEntry,
-  type ThemeColors,
-  type ThemeSettings,
-} from '../../theme/customPresets';
-import {
-  DEFAULT_NOTIFICATION_SETTINGS,
-  EPISODE_CHECK_INTERVAL_VALUES,
-  UPDATE_CHECK_INTERVAL_VALUES,
-  formatIntervalLabel,
-  formatIntervalShort,
-  normalizeEpisodeCheckInterval,
-  normalizeNotificationSettings,
-  normalizeUpdateCheckInterval,
-  type EpisodeCheckIntervalMinutes,
-  type NotificationSettings,
-  type UpdateCheckIntervalMinutes,
-} from '../notifications/types';
 
 export {
   APP_THEME_FAMILIES,

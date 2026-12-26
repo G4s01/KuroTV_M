@@ -399,6 +399,11 @@ export const PlayerTimeline = React.memo<PlayerTimelineProps>(function PlayerTim
   const [frameThumbnail, setFrameThumbnail] = React.useState<any>(null);
   const thumbnailCache = React.useRef<Map<number, any>>(new Map());
   const isGeneratingRef = React.useRef(false);
+  const generatingTokenRef = React.useRef<number | null>(null);
+  const nextGenerateTokenRef = React.useRef(0);
+  const videoGenerationRef = React.useRef(0);
+  const activeVideoUrlRef = React.useRef<string | undefined>(videoUrl);
+  const isMountedRef = React.useRef(true);
   const pendingTimeRef = React.useRef<number | null>(null);
   const latestRequestedTimeRef = React.useRef<number | null>(null);
 
@@ -409,13 +414,24 @@ export const PlayerTimeline = React.memo<PlayerTimelineProps>(function PlayerTim
   const pendingSeekTimeRef = React.useRef<number | null>(null);
   const seekThrottleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  activeVideoUrlRef.current = videoUrl;
+
   React.useEffect(() => {
+    videoGenerationRef.current += 1;
+    activeVideoUrlRef.current = videoUrl;
     thumbnailCache.current.clear();
+    pendingTimeRef.current = null;
+    latestRequestedTimeRef.current = null;
+    isGeneratingRef.current = false;
+    generatingTokenRef.current = null;
     setFrameThumbnail(null);
   }, [videoUrl]);
 
   React.useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      videoGenerationRef.current += 1;
       if (seekThrottleTimerRef.current) {
         clearTimeout(seekThrottleTimerRef.current);
         seekThrottleTimerRef.current = null;
@@ -477,10 +493,21 @@ export const PlayerTimeline = React.memo<PlayerTimelineProps>(function PlayerTim
         return;
       }
 
+      const reqVideoUrl = videoUrl;
+      const reqGeneration = videoGenerationRef.current;
+      const reqToken = ++nextGenerateTokenRef.current;
       isGeneratingRef.current = true;
+      generatingTokenRef.current = reqToken;
       player
         .generateThumbnailsAsync([bucket], { maxWidth: 160 })
         .then((results: any[]) => {
+          if (
+            !isMountedRef.current ||
+            reqGeneration !== videoGenerationRef.current ||
+            activeVideoUrlRef.current !== reqVideoUrl
+          ) {
+            return;
+          }
           if (results && results.length > 0 && results[0]) {
             const thumb = results[0];
             // LRU eviction: cap thumbnail cache at 50 items to prevent RAM bloat
@@ -505,15 +532,24 @@ export const PlayerTimeline = React.memo<PlayerTimelineProps>(function PlayerTim
           // Decoder error fallback
         })
         .finally(() => {
-          isGeneratingRef.current = false;
-          if (pendingTimeRef.current !== null && isScrubbingRef.current) {
+          if (generatingTokenRef.current === reqToken) {
+            isGeneratingRef.current = false;
+            generatingTokenRef.current = null;
+          }
+          if (
+            isMountedRef.current &&
+            reqGeneration === videoGenerationRef.current &&
+            activeVideoUrlRef.current === reqVideoUrl &&
+            pendingTimeRef.current !== null &&
+            isScrubbingRef.current
+          ) {
             const next = pendingTimeRef.current;
             pendingTimeRef.current = null;
             requestFrameAtTime(next);
           }
         });
     },
-    [player, getClosestCachedFrame, isLocalSource]
+    [player, getClosestCachedFrame, isLocalSource, videoUrl]
   );
 
   const updateScrub = (locationX: number, isInitial = false) => {

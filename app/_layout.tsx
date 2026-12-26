@@ -83,17 +83,36 @@ function RootNavigation() {
   React.useEffect(() => {
     if (Platform.OS !== 'android') return;
 
-    const applyNavBarVisibility = (mode: NavBarMode) => {
+    const applyNavBarVisibility = (targetMode: NavBarMode) => {
       if (isPlayerRouteRef.current) return;
-      NavigationBar.setVisibilityAsync(mode === 'auto-hide' ? 'hidden' : 'visible').catch(() => {});
+      NavigationBar.setVisibilityAsync(targetMode === 'auto-hide' ? 'hidden' : 'visible').catch(
+        () => {}
+      );
     };
 
     applyNavBarVisibility(navBarMode);
 
+    const unsubSettings = AppStorage.addSettingsListener(() => {
+      const latest = AppStorage.getNavBarMode();
+      setNavBarMode(latest);
+      applyNavBarVisibility(latest);
+    });
+
+    return () => {
+      unsubSettings();
+    };
+  }, [navBarMode]);
+
+  React.useEffect(() => {
+    if (Platform.OS !== 'android') return;
+
     const subAppState = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        if (Platform.OS === 'android' && !isPlayerRouteRef.current) {
-          applyNavBarVisibility(AppStorage.getNavBarMode());
+        if (!isPlayerRouteRef.current) {
+          const latest = AppStorage.getNavBarMode();
+          NavigationBar.setVisibilityAsync(latest === 'auto-hide' ? 'hidden' : 'visible').catch(
+            () => {}
+          );
         }
         if (SyncManager.isConnected() && !SyncManager.isBackgroundSyncSuppressed()) {
           SyncManager.pullDelta().catch(() => {});
@@ -113,18 +132,11 @@ function RootNavigation() {
       }
     });
 
-    const unsubSettings = AppStorage.addSettingsListener(() => {
-      const latest = AppStorage.getNavBarMode();
-      setNavBarMode(latest);
-      applyNavBarVisibility(latest);
-    });
-
     return () => {
       subAppState.remove();
-      unsubSettings();
       SyncManager.stopPeriodicSync();
     };
-  }, [navBarMode]);
+  }, []);
 
   const [syncAlert, setSyncAlert] = React.useState<{
     visible: boolean;
@@ -154,13 +166,18 @@ function RootNavigation() {
 
   // Initial KuroSync delta pull on app startup with automated retry feedback & safe error handling
   React.useEffect(() => {
+    let isMounted = true;
     const syncTimer = setTimeout(async () => {
-      if (!SyncManager.isConnected() || SyncManager.isBackgroundSyncSuppressed()) return;
+      if (!isMounted || !SyncManager.isConnected() || SyncManager.isBackgroundSyncSuppressed()) {
+        return;
+      }
 
       const res = await SyncManager.performFullSyncWithRetries(2, (attempt, max) => {
+        if (!isMounted) return;
         setStartupSyncFeedback(`Connessione a KuroSync... (tentativo ${attempt} di ${max})`);
       });
 
+      if (!isMounted) return;
       setStartupSyncFeedback(null);
 
       if (res.ok) {
@@ -184,6 +201,7 @@ function RootNavigation() {
     }, 1500);
 
     return () => {
+      isMounted = false;
       clearTimeout(syncTimer);
     };
   }, []);
@@ -262,9 +280,15 @@ function RootNavigation() {
                   res.isExpiredQr ||
                   res.message?.includes('410') ||
                   res.message?.toLowerCase().includes('scaduto');
+                const isCredentialsSaved =
+                  !isExpired && res.errorKind !== 'auth' && SyncManager.isConnected();
                 setSyncAlert({
                   visible: true,
-                  title: isExpired ? 'CODICE QR SCADUTO' : 'CONNESSIONE FALLITA',
+                  title: isExpired
+                    ? 'CODICE QR SCADUTO'
+                    : isCredentialsSaved
+                      ? 'ERRORE SYNC INIZIALE'
+                      : 'CONNESSIONE FALLITA',
                   message: isExpired
                     ? 'Il codice QR è scaduto o è già stato utilizzato. Generane uno nuovo dalla console Web.'
                     : res.message || 'Connessione fallita',
@@ -358,6 +382,7 @@ function RootNavigation() {
   // Notification channels, foreground handler, background task registration, and tap navigation
   React.useEffect(() => {
     let isMounted = true;
+    let initialRouteTimer: ReturnType<typeof setTimeout> | null = null;
     NotificationsService.configureForegroundHandler();
     NotificationsService.ensureChannelsAsync().catch(() => {});
     NotificationStore.refreshPermission()
@@ -375,7 +400,8 @@ function RootNavigation() {
     NotificationsService.getInitialNotificationRoute()
       .then((route) => {
         if (route && isMounted) {
-          setTimeout(() => {
+          initialRouteTimer = setTimeout(() => {
+            initialRouteTimer = null;
             navigateFromNotification(route);
           }, 300);
         }
@@ -387,6 +413,10 @@ function RootNavigation() {
 
     return () => {
       isMounted = false;
+      if (initialRouteTimer) {
+        clearTimeout(initialRouteTimer);
+        initialRouteTimer = null;
+      }
       unsubscribeResponses();
     };
   }, [router]);

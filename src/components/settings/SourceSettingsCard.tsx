@@ -25,6 +25,21 @@ export function SourceSettingsCard({
   sourceNotice,
   theme,
 }: SourceSettingsCardProps) {
+  // Uncontrolled IME-safe TextInput: remount only on external programmatic changes
+  const lastNativeTextRef = React.useRef(customUrl);
+  const isTypingRef = React.useRef(false);
+  const [inputKey, setInputKey] = React.useState(0);
+
+  React.useEffect(() => {
+    if (customUrl !== lastNativeTextRef.current) {
+      lastNativeTextRef.current = customUrl;
+      if (!isTypingRef.current) {
+        setInputKey((k) => k + 1);
+      }
+    }
+    isTypingRef.current = false;
+  }, [customUrl]);
+
   return (
     <View style={[settingsStyles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
       <Text style={[settingsStyles.cardTitle, { color: theme.colors.text }]}>SORGENTE</Text>
@@ -63,6 +78,7 @@ export function SourceSettingsCard({
 
       <View style={settingsStyles.customUrlRow}>
         <TextInput
+          key={inputKey}
           style={[
             settingsStyles.customUrlInput,
             {
@@ -71,8 +87,12 @@ export function SourceSettingsCard({
               color: theme.colors.text,
             },
           ]}
-          value={customUrl}
-          onChangeText={onChangeCustomUrl}
+          defaultValue={lastNativeTextRef.current}
+          onChangeText={(txt) => {
+            isTypingRef.current = true;
+            lastNativeTextRef.current = txt;
+            onChangeCustomUrl(txt);
+          }}
           autoCapitalize="none"
           autoCorrect={false}
           placeholder="HTTPS://..."

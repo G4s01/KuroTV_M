@@ -7,7 +7,7 @@ import ts from 'typescript';
 const require = createRequire(import.meta.url);
 globalThis.require = require;
 
-export async function resolve(specifier, context, defaultResolve) {
+export function resolveSync(specifier, context, nextResolve) {
   if (specifier === 'react-native') {
     return {
       url: new URL('./mocks/react-native.mjs', import.meta.url).href,
@@ -17,18 +17,6 @@ export async function resolve(specifier, context, defaultResolve) {
   if (specifier === 'react-native-mmkv') {
     return {
       url: new URL('./mocks/react-native-mmkv.mjs', import.meta.url).href,
-      shortCircuit: true,
-    };
-  }
-  if (specifier === 'react-native-unistyles' || specifier.startsWith('react-native-unistyles/')) {
-    return {
-      url: pathToFileURL(path.resolve(process.cwd(), 'src/theme/unistyles.ts')).href,
-      shortCircuit: true,
-    };
-  }
-  if (specifier === 'react-native-nitro-modules' || specifier.startsWith('react-native-nitro-modules/')) {
-    return {
-      url: pathToFileURL(path.resolve(process.cwd(), 'src/theme/nitro-modules-mock.ts')).href,
       shortCircuit: true,
     };
   }
@@ -93,10 +81,14 @@ export async function resolve(specifier, context, defaultResolve) {
     }
   }
 
-  return defaultResolve(specifier, context, defaultResolve);
+  return nextResolve(specifier, context);
 }
 
-export async function load(url, context, defaultLoad) {
+export async function resolve(specifier, context, defaultResolve) {
+  return resolveSync(specifier, context, defaultResolve);
+}
+
+export function loadSync(url, context, nextLoad) {
   if (url.endsWith('.svg') || url.endsWith('.png') || url.endsWith('.jpg') || url.endsWith('.webp')) {
     return {
       format: 'module',
@@ -123,5 +115,9 @@ export async function load(url, context, defaultLoad) {
       source: result.outputText,
     };
   }
-  return defaultLoad(url, context, defaultLoad);
+  return nextLoad(url, context);
+}
+
+export async function load(url, context, defaultLoad) {
+  return loadSync(url, context, defaultLoad);
 }

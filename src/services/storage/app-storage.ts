@@ -1,9 +1,8 @@
 import { MMKV } from 'react-native-mmkv';
 import type { AnimeItem } from '@/types/anime';
 import type { AnimeHomePage, SchedulePageData } from '@/types/scraper';
-import type { AniSkipSettings, AniSkipMode } from '@/types/aniskip';
 import { DEFAULT_ANISKIP_SETTINGS } from '@/types/aniskip';
-import { scraperConfig } from '../scraper/config';
+import { DEFAULT_TLD, scraperConfig } from '../scraper/config';
 import {
   normalizeThemeSettings,
   sanitizeCustomThemeColors,
@@ -13,11 +12,40 @@ import {
   type CustomThemeEntry,
   type ThemeSettings,
 } from '../../theme/customPresets';
+import {
+  DEFAULT_PLAYER_TAP_DELAY_MS,
+  DEFAULT_SETTINGS,
+  PLAYER_TAP_DELAY_VALUES,
+  StorageKeys,
+  hasReachedEpisodeCompletionThreshold,
+  matchesHistoryTarget,
+  normalizeEndingThresholdSeconds,
+  normalizePlayerTapDelayMs,
+  parseWatchItemCompoundKey,
+  type AniSkipMode,
+  type AniSkipSettings,
+  type AppSettings,
+  type ContinueWatchingItem,
+  type CustomMode,
+  type EndingThreshold,
+  type HistoryRetentionDays,
+  type NavBarMode,
+  type OrchidMode,
+  type PikachuMode,
+  type PlayerTapDelayMs,
+  type PreferredQuality,
+  type RainbowMode,
+  type SaveProgressPayload,
+  type SearchHistoryItem,
+  type SearchMode,
+  type ThemeFamily,
+  type ThemeMode,
+  type WatchHistoryDeleteTarget,
+  type WatchHistoryItem,
+  type WatchProgressItem,
+} from './schema';
 
-export type { AniSkipSettings, AniSkipMode };
 export { DEFAULT_ANISKIP_SETTINGS };
-
-export type NavBarMode = 'auto-hide' | 'visible';
 
 
 export interface StorageAdapter {
@@ -100,232 +128,80 @@ function initStorage(): StorageAdapter {
   try {
     const instance = new MMKV({ id: 'kurotv-storage' });
     return new MMKVStorageAdapter(instance);
-  } catch {
+  } catch (err) {
     // Non-native or testing fallback
+    console.warn('[AppStorage] MMKV init failed, falling back to InMemoryStorage:', err);
     return new InMemoryStorage();
   }
 }
 
 export const storage = initStorage();
 
-export const StorageKeys = {
-  THEME_MODE: 'settings.themeMode',
-  APP_SETTINGS: 'settings.appSettings',
-  CUSTOM_THEME_COLORS: 'settings.customColors',
-  CUSTOM_COLORS_OLED: 'settings.customColors.oled',
-  CUSTOM_COLORS_LIGHT: 'settings.customColors.light',
-  CUSTOM_COLORS_CUSTOM: 'settings.customColors.custom',
-  CUSTOM_COLORS_CUSTOM_DARK: 'settings.customColors.custom.dark',
-  CUSTOM_COLORS_CUSTOM_LIGHT: 'settings.customColors.custom.light',
-  FAVORITES: 'user.favorites',
-  WATCH_HISTORY: 'user.history',
-  WATCH_PROGRESS_PREFIX: 'user.progress.',
-  CONTINUE_WATCHING: 'user.continueWatching',
-  ANILIST_TOKEN: 'auth.anilistToken',
-  AUTOPLAY_NEXT: 'player.autoplayNext',
-  DEFAULT_SERVER: 'player.defaultServer',
-  PLAYER_BRIGHTNESS: 'player.brightness',
-  BATTERY_PROMPT_SILENCED: 'settings.batteryPromptSilenced',
-  NOTIFICATION_SETTINGS: 'settings.notificationSettings',
-  NOTIFICATION_STATE: 'notifications.state',
-  UPDATE_MANIFEST_URL: 'settings.updateManifestUrl',
-  THEME_FAMILY: 'settings.themeFamily',
-  THEME_PRESET_ID: 'settings.themePresetId',
-  CUSTOM_THEMES: 'settings.customThemes',
-  PIKACHU_MODE: 'settings.pikachuMode',
-  ORCHID_MODE: 'settings.orchidMode',
-  RAINBOW_MODE: 'settings.rainbowMode',
-  CUSTOM_MODE: 'settings.customMode',
-  CUSTOM_DOMAIN: 'settings.customDomain',
-  HOME_DATA: 'cache.homeData',
-  SCHEDULE_DATA: 'cache.scheduleData',
-  ANISKIP_SETTINGS: 'settings.aniSkipSettings',
-  SEARCH_HISTORY: 'user.searchHistory',
-  SYNC_SERVER_URL: 'sync.server_url',
-  SYNC_DEVICE_TOKEN: 'sync.device_token',
-  SYNC_DEVICE_ID: 'sync.device_id',
-  SYNC_PROFILE_ID: 'sync.profile_id',
-  SYNC_PROFILE_NAME: 'sync.profile_name',
-  SYNC_LAST_TIMESTAMP: 'sync.last_timestamp',
-  SYNC_LAST_TIME: 'sync.last_sync_time',
-  SYNC_PENDING_MUTATIONS: 'sync.pending_mutations',
-  SYNC_PENDING_DELETIONS: 'sync.pending_deletions',
-  SYNC_IS_ENABLED: 'sync.is_enabled',
-  SYNC_IS_PAUSED: 'sync.is_paused',
-  SYNC_KNOWN_TOMBSTONES: 'sync.known_tombstones',
-  SYNC_SERVER_SUPPORTS_MAL_AUTH: 'sync.server_supports_mal_auth',
-  MAL_CLIENT_ID: 'mal.clientId',
-  MAL_AUTH_SESSION: 'mal.authSession',
-  MAL_OAUTH_PENDING: 'mal.oauthPending',
-  MAL_SETTINGS: 'mal.settings',
-  MAL_ID_MAP: 'mal.idMap',
-  MAL_WATCHED_HIGHWATER: 'mal.watchedHighwater',
-  MAL_PENDING_UPDATES: 'mal.pendingUpdates',
-  MAL_LIST_CACHE: 'mal.listCache',
-  MAL_LAST_SYNC_TIME: 'mal.lastSyncTime',
-  MAL_IGNORED_ANIME_IDS: 'mal.ignoredAnimeIds',
-} as const;
-
-export type ThemeMode = 'oled' | 'light' | 'custom';
-export type ThemeFamily = 'default' | 'pikachu' | 'orchid' | 'rainbow' | 'custom';
-export type PikachuMode = 'dark' | 'light';
-export type OrchidMode = 'dark' | 'light';
-export type RainbowMode = 'dark' | 'light';
-export type CustomMode = 'dark' | 'light';
-export type EndingThreshold = 90 | 60 | 30 | 0;
-export type PreferredQuality = 'auto' | '1080p' | '720p' | '480p' | '360p';
-export type HistoryRetentionDays = -1 | 0 | 30 | 60 | 90 | 180;
-export type SearchMode = 'auto' | 'manual';
-export type PlayerTapDelayMs = 0 | 100 | 150 | 200 | 250;
-
-export const PLAYER_TAP_DELAY_VALUES: readonly PlayerTapDelayMs[] = [0, 100, 150, 200, 250];
-export const DEFAULT_PLAYER_TAP_DELAY_MS: PlayerTapDelayMs = 200;
-
-export function normalizePlayerTapDelayMs(value: unknown): PlayerTapDelayMs {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    for (const candidate of PLAYER_TAP_DELAY_VALUES) {
-      if (candidate === value) return candidate;
-    }
-  }
-  return DEFAULT_PLAYER_TAP_DELAY_MS;
-}
-
-export interface AppSettings {
-  themeMode: ThemeMode;
-  themeFamily?: ThemeFamily;
-  themePresetId?: string;
-  pikachuMode?: PikachuMode;
-  orchidMode?: OrchidMode;
-  rainbowMode?: RainbowMode;
-  customMode?: CustomMode;
-  customColors?: Record<string, string>;
-  endingThresholdSeconds: EndingThreshold;
-  preferredQuality: PreferredQuality;
-  tld: string;
-  customDomain?: string;
-  autoplayNext: boolean;
-  defaultServer: string;
-  historyRetentionDays: HistoryRetentionDays;
-  searchHistoryRetentionDays?: HistoryRetentionDays;
-  searchMode: SearchMode;
-  searchDebounceMs: number;
-  searchMinChars: number;
-  aniSkipSettings?: AniSkipSettings;
-  navBarMode?: NavBarMode;
-  playerTapDelayMs?: PlayerTapDelayMs;
-}
-
-export const DEFAULT_SETTINGS: AppSettings = {
-  themeMode: 'oled',
-  themeFamily: 'default',
-  pikachuMode: 'dark',
-  orchidMode: 'dark',
-  rainbowMode: 'dark',
-  customMode: 'dark',
-  endingThresholdSeconds: 90,
-  preferredQuality: 'auto',
-  tld: 'so',
-  autoplayNext: true,
-  defaultServer: '9',
-  historyRetentionDays: 90,
-  searchHistoryRetentionDays: 90,
-  searchMode: 'auto',
-  searchDebounceMs: 800,
-  searchMinChars: 3,
-  aniSkipSettings: DEFAULT_ANISKIP_SETTINGS,
-  navBarMode: 'visible',
-  playerTapDelayMs: DEFAULT_PLAYER_TAP_DELAY_MS,
+export {
+  DEFAULT_PLAYER_TAP_DELAY_MS,
+  DEFAULT_SETTINGS,
+  PLAYER_TAP_DELAY_VALUES,
+  StorageKeys,
+  hasReachedEpisodeCompletionThreshold,
+  normalizeEndingThresholdSeconds,
+  normalizePlayerTapDelayMs,
+  parseWatchItemCompoundKey,
+  type AniSkipMode,
+  type AniSkipSettings,
+  type AppSettings,
+  type ContinueWatchingItem,
+  type CustomMode,
+  type EndingThreshold,
+  type HistoryRetentionDays,
+  type NavBarMode,
+  type OrchidMode,
+  type PikachuMode,
+  type PlayerTapDelayMs,
+  type PreferredQuality,
+  type RainbowMode,
+  type SaveProgressPayload,
+  type SearchHistoryItem,
+  type SearchMode,
+  type ThemeFamily,
+  type ThemeMode,
+  type WatchHistoryDeleteTarget,
+  type WatchHistoryItem,
+  type WatchProgressItem,
 };
 
-export interface SearchHistoryItem {
-  query: string;
-  timestamp: number;
+function normalizeCustomDomainUrl(domainOrUrl: string): string | null {
+  const trimmed = domainOrUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^https?:\/\//i, (scheme) => scheme.toLowerCase());
+  }
+  return `https://${trimmed}`;
 }
 
-export interface WatchProgressItem {
-  animeId: string;
-  animeTitle: string;
-  thumbnail: string;
-  episodeId: string;
-  episodeNumber: number;
-  totalEpisodes?: number | string;
-  currentTime: number;
-  duration: number;
-  percentage: number;
-  isCompleted: boolean;
-  updatedAt: number;
-  dataId?: string;
-  serverId?: string;
-}
-
-export interface WatchHistoryItem {
-  animeId: string;
-  title: string;
-  thumbnail: string;
-  episodeId: string;
-  episodeNumber: number;
-  position: number;
-  duration: number;
-  progressPercent: number;
-  updatedAt: number;
-  isCompleted?: boolean;
-  dataId?: string;
-  serverId?: string;
-}
-
-export interface ContinueWatchingItem {
-  animeId: string;
-  title: string;
-  thumbnail: string;
-  episodeId: string;
-  episodeNumber: number;
-  totalEpisodes?: number | string;
-  position: number;
-  duration: number;
-  percentage: number;
-  updatedAt: number;
-  dataId?: string;
-  serverId?: string;
-  isCaughtUp?: boolean;
-  lastCheckedAt?: number;
-}
-
-export interface SaveProgressPayload {
-  animeId: string;
-  animeTitle?: string;
-  title?: string;
-  thumbnail?: string;
-  episodeId: string;
-  episodeNumber: number;
-  totalEpisodes?: number | string;
-  currentTime?: number;
-  position?: number;
-  duration: number;
-  dataId?: string;
-  serverId?: string;
-  nextEpisode?: {
-    id: string;
-    number: number;
-    dataId?: string;
-  };
-  isOngoing?: boolean;
-}
-
-export interface WatchHistoryDeleteTarget {
-  animeId: string;
-  episodeId?: string;
-  episodeNumber?: number;
-}
-
-function matchesHistoryTarget(
-  item: { animeId: string; episodeId?: string; episodeNumber?: number },
-  target: WatchHistoryDeleteTarget
-): boolean {
-  if (!target.animeId || item.animeId !== target.animeId) return false;
-  if (target.episodeId && item.episodeId === target.episodeId) return true;
-  if (target.episodeNumber !== undefined && item.episodeNumber === target.episodeNumber) return true;
-  if (!target.episodeId && target.episodeNumber === undefined) return true;
-  return false;
+function areJsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)) {
+    return true;
+  }
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!areJsonValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, k)) return false;
+    if (!areJsonValuesEqual(objA[k], objB[k])) return false;
+  }
+  return true;
 }
 
 function removeWatchHistoryTargets(targets: WatchHistoryDeleteTarget[]): {
@@ -603,14 +479,29 @@ export const AppStorage = {
 
   saveSettings: (partial: Partial<AppSettings>, isRemoteSync = false): AppSettings => {
     const current = AppStorage.getSettings();
-    const normalizedPartial: Partial<AppSettings> =
-      partial.playerTapDelayMs !== undefined
-        ? { ...partial, playerTapDelayMs: normalizePlayerTapDelayMs(partial.playerTapDelayMs) }
-        : partial;
+    const normalizedPartial: Partial<AppSettings> = { ...partial };
+    if (normalizedPartial.playerTapDelayMs !== undefined) {
+      normalizedPartial.playerTapDelayMs = normalizePlayerTapDelayMs(
+        normalizedPartial.playerTapDelayMs
+      );
+    }
+    if ('customDomain' in normalizedPartial && normalizedPartial.customDomain === undefined) {
+      delete normalizedPartial.customDomain;
+    }
+    if ('tld' in normalizedPartial && normalizedPartial.tld === undefined) {
+      delete normalizedPartial.tld;
+    }
     const updated: AppSettings = {
       ...current,
       ...normalizedPartial,
     };
+    const cleanProvidedTld =
+      typeof normalizedPartial.tld === 'string'
+        ? normalizedPartial.tld.trim().replace(/^\.+/, '').toLowerCase()
+        : '';
+    if (typeof normalizedPartial.tld === 'string' && !cleanProvidedTld) {
+      updated.tld = current.tld;
+    }
     AppStorage.setObject(StorageKeys.APP_SETTINGS, updated);
 
     if (normalizedPartial.themeMode) {
@@ -626,8 +517,40 @@ export const AppStorage = {
     if (normalizedPartial.customColors) {
       AppStorage.setObject(StorageKeys.CUSTOM_THEME_COLORS, normalizedPartial.customColors);
     }
-    if (normalizedPartial.tld) {
-      AppStorage.setTld(normalizedPartial.tld);
+    let normalizedCustomDomainForSync: string | undefined;
+    let normalizedTldForSync: string | undefined;
+    let omitTldFromSync = false;
+    if (typeof normalizedPartial.customDomain === 'string') {
+      const fullUrl = normalizeCustomDomainUrl(normalizedPartial.customDomain);
+      if (fullUrl) {
+        scraperConfig.setBaseUrl(fullUrl);
+        updated.customDomain = fullUrl;
+        updated.tld = cleanProvidedTld || scraperConfig.getTld() || DEFAULT_TLD;
+        normalizedCustomDomainForSync = fullUrl;
+        if (cleanProvidedTld) {
+          normalizedTldForSync = cleanProvidedTld;
+        } else if (typeof normalizedPartial.tld === 'string') {
+          omitTldFromSync = true;
+        }
+      } else {
+        delete updated.customDomain;
+        const nextTld = cleanProvidedTld || DEFAULT_TLD;
+        scraperConfig.setTld(nextTld);
+        updated.tld = nextTld;
+        normalizedCustomDomainForSync = '';
+        normalizedTldForSync = nextTld;
+      }
+      AppStorage.setObject(StorageKeys.APP_SETTINGS, updated);
+    } else if (cleanProvidedTld) {
+      AppStorage.setTld(cleanProvidedTld);
+      delete updated.customDomain;
+      updated.tld = cleanProvidedTld;
+      normalizedTldForSync = cleanProvidedTld;
+      if (current.customDomain) {
+        normalizedCustomDomainForSync = '';
+      }
+    } else if (typeof normalizedPartial.tld === 'string') {
+      omitTldFromSync = true;
     }
     if (normalizedPartial.historyRetentionDays !== undefined) {
       AppStorage.cleanupExpiredHistory(normalizedPartial.historyRetentionDays);
@@ -655,10 +578,19 @@ export const AppStorage = {
       const sharedMutation: Record<string, any> = {};
       let hasShared = false;
       for (const k of sharedKeys) {
+        if (k === 'tld' && omitTldFromSync) continue;
         if (normalizedPartial[k] !== undefined) {
           sharedMutation[k] = normalizedPartial[k];
           hasShared = true;
         }
+      }
+      if (normalizedCustomDomainForSync !== undefined) {
+        sharedMutation.customDomain = normalizedCustomDomainForSync;
+        hasShared = true;
+      }
+      if (normalizedTldForSync !== undefined) {
+        sharedMutation.tld = normalizedTldForSync;
+        hasShared = true;
       }
 
       const hasThemeField = THEME_SETTING_KEYS.some((k) => normalizedPartial[k] !== undefined);
@@ -950,7 +882,7 @@ export const AppStorage = {
   },
 
   setTld: (newTld: string): void => {
-    const cleanTld = newTld.replace(/^\.+/, '').trim().toLowerCase();
+    const cleanTld = newTld.trim().replace(/^\.+/, '').toLowerCase();
     if (cleanTld) {
       scraperConfig.setTld(cleanTld);
       const settings = AppStorage.getSettings();
@@ -975,31 +907,41 @@ export const AppStorage = {
     return AppStorage.getSettings().customDomain;
   },
 
-  setCustomDomain: (domainOrUrl: string): void => {
-    const trimmed = domainOrUrl.trim().replace(/\/+$/, '');
-    if (trimmed) {
-      const fullUrl = trimmed.startsWith('http://') || trimmed.startsWith('https://')
-        ? trimmed
-        : `https://${trimmed}`;
-      scraperConfig.setBaseUrl(fullUrl);
-      const detectedTld = scraperConfig.getTld();
-      const settings = AppStorage.getSettings();
-      AppStorage.setObject(StorageKeys.APP_SETTINGS, {
-        ...settings,
+  setCustomDomain: (domainOrUrl: string, isRemoteSync = false): void => {
+    const fullUrl = normalizeCustomDomainUrl(domainOrUrl);
+    if (!fullUrl) return;
+    scraperConfig.setBaseUrl(fullUrl);
+    const nextTld = scraperConfig.getTld() || DEFAULT_TLD;
+    const settings = AppStorage.getSettings();
+    const updated: AppSettings = {
+      ...settings,
+      customDomain: fullUrl,
+      tld: nextTld,
+    };
+    AppStorage.setObject(StorageKeys.APP_SETTINGS, updated);
+    if (!isRemoteSync) {
+      AppStorage.recordSyncMutation('sharedSettings', {
         customDomain: fullUrl,
-        tld: detectedTld || 'so',
+        tld: nextTld,
       });
     }
+    notifySettingsListeners(updated);
   },
 
-  removeCustomDomain: (): void => {
+  removeCustomDomain: (isRemoteSync = false): void => {
     const settings = AppStorage.getSettings();
-    const updated = { ...settings };
+    const updated: AppSettings = { ...settings };
     delete updated.customDomain;
-    const fallbackTld = updated.tld && updated.tld !== settings.customDomain ? updated.tld : 'so';
-    updated.tld = fallbackTld;
-    scraperConfig.setTld(fallbackTld);
+    updated.tld = DEFAULT_TLD;
+    scraperConfig.setTld(DEFAULT_TLD);
     AppStorage.setObject(StorageKeys.APP_SETTINGS, updated);
+    if (!isRemoteSync) {
+      AppStorage.recordSyncMutation('sharedSettings', {
+        customDomain: '',
+        tld: DEFAULT_TLD,
+      });
+    }
+    notifySettingsListeners(updated);
   },
 
   getThemeFamily: (): ThemeFamily => {
@@ -1525,11 +1467,13 @@ export const AppStorage = {
     const duration = Math.max(0, payload.duration || 0);
     const percentage = duration > 0 ? Math.min(100, Math.round((currentTime / duration) * 100)) : 0;
     const existing = AppStorage.getWatchProgress(payload.animeId, payload.episodeNumber);
-    const endingThreshold = AppStorage.getEndingThreshold() || 90;
     const isCompleted = Boolean(
       existing?.isCompleted ||
-      percentage >= 90 ||
-      (duration > 0 && duration - currentTime <= endingThreshold && currentTime > 30)
+        hasReachedEpisodeCompletionThreshold(
+          currentTime,
+          duration,
+          AppStorage.getEndingThreshold()
+        )
     );
     const animeTitle = payload.animeTitle || payload.title || existing?.animeTitle || 'Anime';
     const thumbnail = payload.thumbnail || existing?.thumbnail || '';
@@ -1899,10 +1843,16 @@ export const AppStorage = {
       }
       for (const item of items) {
         if (!item?.type || !item?.key) continue;
-        map.set(`${item.type}:${item.key}`, {
+        const mapKey = `${item.type}:${item.key}`;
+        const delTime =
+          typeof item.deletedAt === 'number' && Number.isFinite(item.deletedAt)
+            ? item.deletedAt
+            : now;
+        const prev = map.get(mapKey);
+        map.set(mapKey, {
           type: item.type,
           key: item.key,
-          deletedAt: item.deletedAt || now,
+          deletedAt: prev ? Math.max(prev.deletedAt || 0, delTime) : delTime,
         });
       }
       const updated = Array.from(map.values()).slice(-200);
@@ -1924,8 +1874,7 @@ export const AppStorage = {
             pendingMutations.continueWatching = pendingMutations.continueWatching.filter((c: any) => c.animeId !== item.key);
             if (pendingMutations.continueWatching.length !== before) mutModified = true;
           } else if (item.type === 'watch_history' || item.type === 'watch_progress') {
-            const [animeId, epStr] = item.key.split(':');
-            const epNum = epStr ? parseInt(epStr, 10) : undefined;
+            const { animeId, episodeNumber: epNum } = parseWatchItemCompoundKey(item.key);
             const targetProp = item.type === 'watch_history' ? 'watchHistory' : 'watchProgress';
             if (Array.isArray(pendingMutations[targetProp])) {
               const before = pendingMutations[targetProp].length;
@@ -1936,8 +1885,9 @@ export const AppStorage = {
             }
           } else if (item.type === 'search_history' && Array.isArray(pendingMutations.searchHistory)) {
             const before = pendingMutations.searchHistory.length;
+            const targetQuery = item.key.trim().toLowerCase();
             pendingMutations.searchHistory = pendingMutations.searchHistory.filter(
-              (s: any) => (s.query || '').toLowerCase() !== item.key.toLowerCase()
+              (s: any) => (s.query || '').trim().toLowerCase() !== targetQuery
             );
             if (pendingMutations.searchHistory.length !== before) mutModified = true;
           } else if (item.type === 'mal_auth' && pendingMutations.malAuth !== undefined) {
@@ -1956,8 +1906,8 @@ export const AppStorage = {
       for (const item of items) {
         if (item?.type) notifyMutationListeners(item.type, item.key);
       }
-    } catch {
-      // Safe fallback
+    } catch (err) {
+      console.warn('[AppStorage] recordSyncDeletions failed:', err);
     }
   },
 
@@ -2034,15 +1984,21 @@ export const AppStorage = {
       const tombMap = new Map<string, number>();
       for (const t of current) {
         if (t?.type && t?.key) {
-          tombMap.set(`${t.type}:${t.key.toLowerCase()}`, t.deletedAt);
+          const normKey = `${t.type}:${t.key.trim().toLowerCase()}`;
+          const time = typeof t.deletedAt === 'number' && Number.isFinite(t.deletedAt) ? t.deletedAt : 0;
+          const prev = tombMap.get(normKey);
+          tombMap.set(normKey, prev === undefined ? time : Math.max(prev, time));
         }
       }
       for (const t of tombstones) {
         if (!t?.type || !t?.key) continue;
-        const time = t.deletedAt || Date.now();
-        const k = `${t.type}:${t.key.toLowerCase()}`;
+        const time =
+          typeof t.deletedAt === 'number' && Number.isFinite(t.deletedAt) && t.deletedAt > 0
+            ? t.deletedAt
+            : Date.now();
+        const k = `${t.type}:${t.key.trim().toLowerCase()}`;
         const existing = tombMap.get(k);
-        tombMap.set(k, Math.max(existing || 0, time));
+        tombMap.set(k, existing === undefined ? time : Math.max(existing, time));
       }
       const updated = Array.from(tombMap.entries())
         .map(([compoundKey, deletedAt]) => {
@@ -2067,8 +2023,8 @@ export const AppStorage = {
     try {
       const current = AppStorage.getKnownTombstones();
       if (current.length === 0) return;
-      const target = `${type}:${key.toLowerCase()}`;
-      const filtered = current.filter((t) => `${t.type}:${t.key.toLowerCase()}` !== target);
+      const target = `${type}:${key.trim().toLowerCase()}`;
+      const filtered = current.filter((t) => `${t.type}:${t.key.trim().toLowerCase()}` !== target);
       if (filtered.length === 0) {
         AppStorage.remove(StorageKeys.SYNC_KNOWN_TOMBSTONES);
       } else if (filtered.length !== current.length) {
@@ -2092,15 +2048,20 @@ export const AppStorage = {
       if (Object.keys(current).length === 0) return;
       const tombMap = new Map<string, number>();
       for (const t of tombstones) {
-        if (t?.type && t?.key) {
-          tombMap.set(`${t.type}:${t.key.toLowerCase()}`, t.deletedAt || Date.now());
-        }
+        if (!t?.type || !t?.key) continue;
+        const normKey = `${t.type}:${t.key.trim().toLowerCase()}`;
+        const delTime =
+          typeof t.deletedAt === 'number' && Number.isFinite(t.deletedAt) && t.deletedAt > 0
+            ? t.deletedAt
+            : Date.now();
+        const prev = tombMap.get(normKey);
+        tombMap.set(normKey, prev === undefined ? delTime : Math.max(prev, delTime));
       }
 
       let changed = false;
       if (Array.isArray(current.favorites)) {
         const filtered = current.favorites.filter((f: any) => {
-          const t = tombMap.get(`favorite:${String(f.id).toLowerCase()}`);
+          const t = tombMap.get(`favorite:${String(f.id ?? '').trim().toLowerCase()}`);
           return t === undefined || (f.updatedAt || 0) > t;
         });
         if (filtered.length !== current.favorites.length) {
@@ -2112,7 +2073,7 @@ export const AppStorage = {
 
       if (Array.isArray(current.continueWatching)) {
         const filtered = current.continueWatching.filter((c: any) => {
-          const t = tombMap.get(`continue_watching:${String(c.animeId).toLowerCase()}`);
+          const t = tombMap.get(`continue_watching:${String(c.animeId ?? '').trim().toLowerCase()}`);
           return t === undefined || (c.updatedAt || 0) > t;
         });
         if (filtered.length !== current.continueWatching.length) {
@@ -2124,7 +2085,7 @@ export const AppStorage = {
 
       if (Array.isArray(current.watchHistory)) {
         const filtered = current.watchHistory.filter((h: any) => {
-          const t = tombMap.get(`watch_history:${String(h.animeId).toLowerCase()}:${h.episodeNumber}`);
+          const t = tombMap.get(`watch_history:${String(h.animeId ?? '').trim().toLowerCase()}:${h.episodeNumber}`);
           return t === undefined || (h.updatedAt || 0) > t;
         });
         if (filtered.length !== current.watchHistory.length) {
@@ -2136,7 +2097,7 @@ export const AppStorage = {
 
       if (Array.isArray(current.watchProgress)) {
         const filtered = current.watchProgress.filter((p: any) => {
-          const t = tombMap.get(`watch_progress:${String(p.animeId).toLowerCase()}:${p.episodeNumber}`);
+          const t = tombMap.get(`watch_progress:${String(p.animeId ?? '').trim().toLowerCase()}:${p.episodeNumber}`);
           return t === undefined || (p.updatedAt || 0) > t;
         });
         if (filtered.length !== current.watchProgress.length) {
@@ -2261,7 +2222,7 @@ export const AppStorage = {
           if (tombType === 'mal_auth') {
             return lowerCandidate === 'default' || lowerCandidate === 'malauth';
           }
-          return lowerCandidate === tombKey!.toLowerCase();
+          return lowerCandidate === tombKey!.trim().toLowerCase();
         };
 
         const knownTombs = AppStorage.getKnownTombstones();
@@ -2323,8 +2284,9 @@ export const AppStorage = {
           if (idx >= 0) list[idx] = item;
           else list.push(item);
         } else if (type === 'searchHistory') {
+          const normQuery = (item.query || '').trim().toLowerCase();
           const idx = list.findIndex(
-            (x) => (x.query || '').toLowerCase() === (item.query || '').toLowerCase()
+            (x) => (x.query || '').trim().toLowerCase() === normQuery
           );
           if (idx >= 0) list[idx] = item;
           else list.push(item);
@@ -2406,18 +2368,32 @@ export const AppStorage = {
       }
 
       if (Array.isArray(processed.searchHistory) && Array.isArray(current.searchHistory)) {
-        const procSet = new Set(
-          processed.searchHistory.map((s: any) => (s.query || '').toLowerCase())
-        );
-        current.searchHistory = current.searchHistory.filter(
-          (s: any) => !procSet.has((s.query || '').toLowerCase())
-        );
+        const procMap = new Map<string, number>();
+        for (const s of processed.searchHistory) {
+          const key = (s?.query || '').trim().toLowerCase();
+          if (!key) continue;
+          const ts = typeof s?.timestamp === 'number' ? s.timestamp : 0;
+          const prev = procMap.get(key);
+          procMap.set(key, prev === undefined ? ts : Math.max(prev, ts));
+        }
+        current.searchHistory = current.searchHistory.filter((s: any) => {
+          const key = (s?.query || '').trim().toLowerCase();
+          const procTime = procMap.get(key);
+          if (procTime === undefined) return true;
+          const curTime = typeof s?.timestamp === 'number' ? s.timestamp : 0;
+          return curTime > procTime;
+        });
         if (current.searchHistory.length === 0) delete current.searchHistory;
       }
 
       if (processed.sharedSettings && current.sharedSettings) {
         for (const k of Object.keys(processed.sharedSettings)) {
-          delete current.sharedSettings[k];
+          if (
+            Object.prototype.hasOwnProperty.call(current.sharedSettings, k) &&
+            areJsonValuesEqual(current.sharedSettings[k], processed.sharedSettings[k])
+          ) {
+            delete current.sharedSettings[k];
+          }
         }
         if (Object.keys(current.sharedSettings).length === 0) {
           delete current.sharedSettings;
@@ -2435,8 +2411,8 @@ export const AppStorage = {
       } else {
         AppStorage.setObject(StorageKeys.SYNC_PENDING_MUTATIONS, current);
       }
-    } catch {
-      // Safe fallback
+    } catch (err) {
+      console.warn('[AppStorage] removePendingSyncMutations failed:', err);
     }
   },
 

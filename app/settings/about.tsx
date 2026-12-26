@@ -34,7 +34,7 @@ export default function AboutSettingsScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ scrollTo?: string; autoDownload?: string }>();
-  const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const shouldScrollToUpdateRef = useRef(false);
   const { theme } = useTheme();
   const { isTablet } = useResponsiveLayout();

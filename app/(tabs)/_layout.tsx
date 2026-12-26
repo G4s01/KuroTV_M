@@ -188,7 +188,6 @@ function ProfileTabIcon({
     ? activeProfileName.charAt(0).toUpperCase()
     : null;
   const isConnected = syncStatus.isConnected;
-  const hasProfile = Boolean(isConnected && (profileInitial || syncStatus.profileId));
   const isWarningStatus = Boolean(
     syncStatus.isPaused ||
       (syncStatus.lastErrorKind === 'proxy_blocked' && !syncStatus.isErrorDismissed)

@@ -25,7 +25,7 @@ class ConfigManager {
   }
 
   public setTld(newTld: string): void {
-    const cleanTld = newTld.replace(/^\.+/, '').trim().toLowerCase();
+    const cleanTld = newTld.trim().replace(/^\.+/, '').toLowerCase();
     if (cleanTld) {
       this.tld = cleanTld;
       this.customBaseUrl = null;

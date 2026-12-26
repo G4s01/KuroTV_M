@@ -256,6 +256,7 @@ class ExpoVideoPlaybackService : MediaSessionService() {
   private val mediaSessions = mutableMapOf<ExoPlayer, MediaSession>()
   private val forwardingPlayers = mutableMapOf<ExoPlayer, KuroForwardingPlayer>()
   private val playerListeners = mutableMapOf<ExoPlayer, Player.Listener>()
+  private val activeNotificationIds = mutableSetOf<Int>()
   private val binder = PlaybackServiceBinder(this)
   private var mostRecentInteractionSession: MediaSession? = null
   private var isForeground: Boolean = false
@@ -564,7 +565,18 @@ class ExpoVideoPlaybackService : MediaSessionService() {
 
     if (artworkUri != null) {
       loadArtworkBitmap(artworkUri) { bitmap ->
-        if (bitmap != null && session == mostRecentInteractionSession) {
+        val isSessionActive = mediaSessions.values.any { it === session }
+        val isArtworkStillCurrent = isSessionActive && (
+          session.player.currentMediaItem?.mediaMetadata?.artworkUri
+            ?: session.player.mediaMetadata.artworkUri
+          ) == artworkUri
+        if (
+          bitmap != null &&
+          session == mostRecentInteractionSession &&
+          isSessionActive &&
+          isArtworkStillCurrent &&
+          session.wantsToShowNotification()
+        ) {
           try {
             val baos = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
@@ -590,6 +602,7 @@ class ExpoVideoPlaybackService : MediaSessionService() {
           if (contentIntent != null) {
             updatedBuilder.setContentIntent(contentIntent)
           }
+          activeNotificationIds.add(notificationId)
           notificationManager.notify(notificationId, updatedBuilder.build())
         }
       }
@@ -600,11 +613,13 @@ class ExpoVideoPlaybackService : MediaSessionService() {
     if (startInForegroundRequired) {
       try {
         startForeground(notificationId, notification)
+        activeNotificationIds.add(notificationId)
         isForeground = true
       } catch (e: Exception) {
         appContext.jsLogger?.error(getPlaybackServiceErrorMessage("Failed to start the expo-video foreground service"), e)
       }
     } else {
+      activeNotificationIds.add(notificationId)
       notificationManager.notify(notificationId, notification)
     }
   }
@@ -615,6 +630,7 @@ class ExpoVideoPlaybackService : MediaSessionService() {
       isForeground = false
 
       hideAllNotifications()
+      mostRecentInteractionSession = null
 
       val sessionsToRelease = mediaSessions.values.toList()
       mediaSessions.clear()
@@ -634,14 +650,24 @@ class ExpoVideoPlaybackService : MediaSessionService() {
 
   @MainThread
   private fun hidePlayerNotification(player: ExoPlayer) {
+    val notificationId = player.hashCode()
+    activeNotificationIds.remove(notificationId)
     val notificationManager: NotificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    notificationManager.cancel(player.hashCode())
+    notificationManager.cancel(notificationId)
   }
 
   @MainThread
   private fun hideAllNotifications() {
     val notificationManager: NotificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    notificationManager.cancelAll()
+    val idsToCancel = mutableSetOf<Int>()
+    idsToCancel.addAll(activeNotificationIds)
+    for (player in mediaSessions.keys) {
+      idsToCancel.add(player.hashCode())
+    }
+    for (notificationId in idsToCancel) {
+      notificationManager.cancel(notificationId)
+    }
+    activeNotificationIds.clear()
   }
 
   private fun MediaSession.wantsToShowNotification(): Boolean =

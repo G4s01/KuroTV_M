@@ -29,14 +29,17 @@ import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { AnimeWorldScraper, ProviderRegistry } from '@/services/scraper';
 import {
-  AniSkipService,
   computeAniSkipOverlayState,
   type AniSkipNextPrompt,
   type AniSkipOverlayState,
 } from '@/services/aniskip';
-import { AppStorage, type PlayerTapDelayMs } from '@/services/storage';
+import {
+  AppStorage,
+  hasReachedEpisodeCompletionThreshold,
+  type PlayerTapDelayMs,
+} from '@/services/storage';
 import { SyncManager } from '@/services/sync';
-import { DownloadService, type DownloadStatus } from '@/services/downloads';
+import { DownloadService } from '@/services/downloads';
 import {
   MalAuthService,
   MalSyncService,
@@ -72,14 +75,19 @@ import {
   resolveOverlayBackgroundTapAction,
   type OverlayOpenTapRecord,
   type PendingLateralTapRecord,
+  usePlayerDownloadStatus,
+  usePlayerOrientation,
+  usePlayerMetadataAndAniSkip,
+  getIsNavigatingToEpisode,
+  setIsNavigatingToEpisode,
+  getLastPlayerOrientation,
+  setLastPlayerOrientation,
 } from '@/components/player';
 import KuroDeviceControls from '../../modules/kuro-device-controls';
 import { playerStyles as styles } from '@/components/player/player.styles';
 import type { AniSkipResult, AnimeDetail, Episode } from '@/types';
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 2.0];
-let isNavigatingToEpisode = false;
-let lastPlayerOrientation: 'landscape' | 'portrait' | null = null;
 
 export default function VideoPlayerScreen() {
   const router = useRouter();
@@ -111,48 +119,17 @@ export default function VideoPlayerScreen() {
   const episodeDataId = params.episodeDataId || '';
   const animeTitle = params.animeTitle || 'Anime';
 
-  const [serverId, setServerId] = React.useState(params.serverId || '9');
+  const serverId = params.serverId || '9';
   const [videoUrl, setVideoUrl] = React.useState<string | null>(null);
   const [isLoadingSource, setIsLoadingSource] = React.useState(true);
   const [sourceError, setSourceError] = React.useState<string | null>(null);
 
   // Offline and download status tracking
-  const [isOffline, setIsOffline] = React.useState<boolean>(() => {
-    return params.offline === '1' || DownloadService.isEpisodeDownloaded(animeId, episodeNumber);
+  const { isOffline, setIsOffline, downloadStatus, downloadProgress } = usePlayerDownloadStatus({
+    animeId,
+    episodeNumber,
+    offlineParam: params.offline,
   });
-  const [downloadStatus, setDownloadStatus] = React.useState<DownloadStatus | 'none'>(() => {
-    return DownloadService.getEpisodeDownloadStatus(animeId, episodeNumber);
-  });
-  const [downloadProgress, setDownloadProgress] = React.useState<number>(() => {
-    const item = DownloadService.getDownloadItem(`${animeId}-ep-${episodeNumber}`);
-    return item ? item.progress : 0;
-  });
-
-  React.useEffect(() => {
-    const currentId = `${animeId}-ep-${episodeNumber}`;
-    setDownloadStatus(DownloadService.getEpisodeDownloadStatus(animeId, episodeNumber));
-    setIsOffline(params.offline === '1' || DownloadService.isEpisodeDownloaded(animeId, episodeNumber));
-
-    const unsubProgress = DownloadService.addProgressListener((item) => {
-      if (item.id === currentId) {
-        setDownloadStatus(item.status);
-        setDownloadProgress(item.progress);
-        if (item.status === 'completed') {
-          setIsOffline(true);
-        }
-      }
-    });
-
-    const unsubList = DownloadService.addListListener(() => {
-      setDownloadStatus(DownloadService.getEpisodeDownloadStatus(animeId, episodeNumber));
-      setIsOffline(params.offline === '1' || DownloadService.isEpisodeDownloaded(animeId, episodeNumber));
-    });
-
-    return () => {
-      unsubProgress();
-      unsubList();
-    };
-  }, [animeId, episodeNumber, params.offline]);
 
   // OSD controls
   const [showControls, setShowControls] = React.useState(true);
@@ -224,6 +201,10 @@ export default function VideoPlayerScreen() {
   React.useEffect(() => {
     thumbnailRef.current = thumbnail;
   }, [thumbnail]);
+  const animeDetailRef = React.useRef(animeDetail);
+  animeDetailRef.current = animeDetail;
+  const animeTitleParamRef = React.useRef(params.animeTitle);
+  animeTitleParamRef.current = params.animeTitle;
 
   const triggerMalAutoSyncIfCompleted = React.useCallback(
     (epNum: number, malIdCandidate?: number | null) => {
@@ -322,8 +303,11 @@ export default function VideoPlayerScreen() {
       const crossedCompletionThreshold =
         currentDuration > 0 &&
         (pct >= 90 ||
-          pos / currentDuration >= 0.9 ||
-          (currentDuration - pos <= (AppStorage.getEndingThreshold() || 90) && pos > 30));
+          hasReachedEpisodeCompletionThreshold(
+            pos,
+            currentDuration,
+            AppStorage.getEndingThreshold()
+          ));
 
       if (savedItem?.isCompleted === true && (crossedCompletionThreshold || hasEndedRef.current)) {
         completedEpisodeNumberRef.current = savedItem.episodeNumber;
@@ -331,11 +315,7 @@ export default function VideoPlayerScreen() {
       }
 
       if (SyncManager.isConnected()) {
-        const isCompleted =
-          currentDuration > 0 &&
-          (pct >= 90 ||
-            pos / currentDuration >= 0.9 ||
-            currentDuration - pos <= (AppStorage.getEndingThreshold() || 90));
+        const isCompleted = crossedCompletionThreshold;
         SyncManager.recordPlaybackProgress(
           {
             animeId,
@@ -509,6 +489,11 @@ export default function VideoPlayerScreen() {
   const stallReloadAttemptsRef = React.useRef(0);
   const isReloadingStreamRef = React.useRef(false);
   const loadRequestIdRef = React.useRef(0);
+  const isMountedRef = React.useRef(true);
+  const pipResumeTimersRef = React.useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const currentEpisodeKey = `${animeId}:${episodeId}:${episodeNumber}`;
+  const prevEpisodeKeyRef = React.useRef(currentEpisodeKey);
+  const pendingEpisodeSwitchRef = React.useRef(false);
   const pendingResumePositionRef = React.useRef<number>(initialResumePosition);
   const loadStreamRef = React.useRef<((overrideResumePosition?: number) => Promise<void>) | null>(null);
 
@@ -535,6 +520,7 @@ export default function VideoPlayerScreen() {
 
   // Track playback time & active stall detection with progressive recovery
   useEventListener(player, 'timeUpdate', ({ currentTime: time }) => {
+    if (pendingEpisodeSwitchRef.current) return;
     currentTimeRef.current = time;
     if (player.duration && player.duration > 0 && player.duration !== durationRef.current) {
       setDuration(player.duration);
@@ -663,6 +649,7 @@ export default function VideoPlayerScreen() {
   });
 
   useEventListener(player, 'playingChange', ({ isPlaying: playing }) => {
+    if (pendingEpisodeSwitchRef.current) return;
     const next = resolvePlayingChangeState({
       playing,
       status: player.status || playerStatusRef.current,
@@ -691,6 +678,7 @@ export default function VideoPlayerScreen() {
   });
 
   useEventListener(player, 'statusChange', ({ status, error }) => {
+    if (pendingEpisodeSwitchRef.current) return;
     playerStatusRef.current = status;
     setPlayerStatus(status);
     const next = resolveStatusChangeState({
@@ -734,11 +722,13 @@ export default function VideoPlayerScreen() {
       setIsPlaying(false);
       setIsBuffering(false);
       setShowManualReload(false);
+      setVideoUrl(null);
       setSourceError(`ERRORE RIPRODUZIONE: ${error.message.toUpperCase()}`);
     }
   });
 
   useEventListener(player, 'playToEnd', () => {
+    if (pendingEpisodeSwitchRef.current) return;
     hasEndedRef.current = true;
     userWantsPlaybackRef.current = false;
     setIsPlaying(false);
@@ -847,7 +837,13 @@ export default function VideoPlayerScreen() {
   }, [player, syncPlayerStateFromNative, enforcePlayerImmersiveBars]);
 
   const wasBlurredRef = React.useRef(false);
-  const ownOrientationRef = React.useRef<'landscape' | 'portrait'>('landscape');
+  const { ownOrientationRef, toggleOrientationFullscreen } = usePlayerOrientation({
+    initialOrientationParam: params.orientation,
+    isLandscape,
+    isAnySheetOpen: isServerSheetVisible || isEpisodesSheetVisible || isInfoSheetVisible,
+    hasNavigatedRef,
+    enforcePlayerImmersiveBars,
+  });
 
   // Ensure player-only window brightness & immersive system bars are active while player is focused/mounted
   useFocusEffect(
@@ -857,7 +853,7 @@ export default function VideoPlayerScreen() {
       if (wasBlurredRef.current) {
         wasBlurredRef.current = false;
         const restoreOrient = ownOrientationRef.current || 'landscape';
-        lastPlayerOrientation = restoreOrient;
+        setLastPlayerOrientation(restoreOrient);
         ScreenOrientation.lockAsync(
           restoreOrient === 'portrait'
             ? ScreenOrientation.OrientationLock.PORTRAIT_UP
@@ -875,7 +871,7 @@ export default function VideoPlayerScreen() {
       return () => {
         if (
           !hasNavigatedRef.current &&
-          !isNavigatingToEpisode
+          !getIsNavigatingToEpisode()
         ) {
           if (Platform.OS === 'android' && KuroDeviceControls) {
             KuroDeviceControls.restoreSystemBrightness();
@@ -903,7 +899,7 @@ export default function VideoPlayerScreen() {
           }
         }
       };
-    }, [enforcePlayerImmersiveBars, player])
+    }, [enforcePlayerImmersiveBars, ownOrientationRef, player])
   );
 
   // Live sync player tap delay & AniSkip settings if updated while mounted (e.g. KuroSync pull)
@@ -916,14 +912,31 @@ export default function VideoPlayerScreen() {
 
   // Save latest progress on exit / screen unmount (only when leaving the screen)
   React.useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      loadRequestIdRef.current += 1;
+      if (skipTimeoutRef.current) {
+        clearTimeout(skipTimeoutRef.current);
+        skipTimeoutRef.current = null;
+      }
+      if (hudTimeoutRef.current) {
+        clearTimeout(hudTimeoutRef.current);
+        hudTimeoutRef.current = null;
+      }
+      if (pipResumeTimersRef.current.length > 0) {
+        for (const timer of pipResumeTimersRef.current) {
+          clearTimeout(timer);
+        }
+        pipResumeTimersRef.current = [];
+      }
       player.pause();
       player.showNowPlayingNotification = false;
       if (
         Platform.OS === 'android' &&
         KuroDeviceControls &&
         !hasNavigatedRef.current &&
-        !isNavigatingToEpisode
+        !getIsNavigatingToEpisode()
       ) {
         KuroDeviceControls.restoreSystemBrightness();
       }
@@ -936,106 +949,6 @@ export default function VideoPlayerScreen() {
       }
     };
   }, [player]);
-
-  // Open in full horizontal screen (landscape) on start & respond to device rotation
-  React.useEffect(() => {
-    const wasNavigating = isNavigatingToEpisode;
-    isNavigatingToEpisode = false;
-
-    // Determine target orientation:
-    // If transitioning within player (wasNavigating or params.orientation), preserve active orientation.
-    // If opening fresh from outside the player, lock to LANDSCAPE.
-    const targetOrientation =
-      params.orientation || (wasNavigating ? lastPlayerOrientation : null);
-
-    let lockPromise: Promise<void>;
-    if (targetOrientation === 'portrait') {
-      lastPlayerOrientation = 'portrait';
-      ownOrientationRef.current = 'portrait';
-      lockPromise = ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
-    } else if (targetOrientation === 'landscape') {
-      lastPlayerOrientation = 'landscape';
-      ownOrientationRef.current = 'landscape';
-      lockPromise = ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
-    } else {
-      // 1. Immediately request landscape fullscreen on fresh open from outside
-      lastPlayerOrientation = 'landscape';
-      ownOrientationRef.current = 'landscape';
-      lockPromise = ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
-    }
-
-    enforcePlayerImmersiveBars();
-    lockPromise
-      .catch(() => {})
-      .finally(() => {
-        if (!hasNavigatedRef.current) {
-          enforcePlayerImmersiveBars();
-        }
-      });
-    const postMountBarTimer = setTimeout(() => {
-      if (!hasNavigatedRef.current) {
-        enforcePlayerImmersiveBars();
-      }
-    }, 220);
-
-    return () => {
-      clearTimeout(postMountBarTimer);
-      if (hasNavigatedRef.current || isNavigatingToEpisode) {
-        // Episode transition within player: retain active orientation and hidden navbar
-        return;
-      }
-      lastPlayerOrientation = null;
-      isNavigatingToEpisode = false;
-      const { width: curW, height: curH } = Dimensions.get('window');
-      const isTabletDevice = Math.min(curW, curH) >= 600;
-      if (isTabletDevice) {
-        ScreenOrientation.unlockAsync().catch(() => {});
-      } else {
-        ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-      }
-      if (Platform.OS === 'android') {
-        const mode = AppStorage.getNavBarMode();
-        KuroDeviceControls?.setImmersiveMode?.(false, mode === 'auto-hide');
-        NavigationBar.setVisibilityAsync(mode === 'auto-hide' ? 'hidden' : 'visible').catch(() => {});
-      }
-    };
-  }, [enforcePlayerImmersiveBars]);
-
-  // Video playback always maintains hidden navigation bar for full immersion (including after orientation relayout)
-  React.useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    enforcePlayerImmersiveBars();
-    const postRotateBarTimer = setTimeout(enforcePlayerImmersiveBars, 180);
-    return () => clearTimeout(postRotateBarTimer);
-  }, [isLandscape, enforcePlayerImmersiveBars]);
-
-  // Re-enforce transient immersive bars whenever a bottom sheet modal closes
-  const wasSheetOpenRef = React.useRef(false);
-  React.useEffect(() => {
-    const isAnySheetOpen = isServerSheetVisible || isEpisodesSheetVisible || isInfoSheetVisible;
-    if (wasSheetOpenRef.current && !isAnySheetOpen) {
-      enforcePlayerImmersiveBars();
-    }
-    wasSheetOpenRef.current = isAnySheetOpen;
-  }, [isServerSheetVisible, isEpisodesSheetVisible, isInfoSheetVisible, enforcePlayerImmersiveBars]);
-
-  const toggleOrientationFullscreen = async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    try {
-      if (isLandscape) {
-        lastPlayerOrientation = 'portrait';
-        ownOrientationRef.current = 'portrait';
-        await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
-      } else {
-        lastPlayerOrientation = 'landscape';
-        ownOrientationRef.current = 'landscape';
-        await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
-      }
-      enforcePlayerImmersiveBars();
-    } catch (err) {
-      console.warn('[VideoPlayer] toggleOrientationFullscreen error:', err);
-    }
-  };
 
   // Fetch direct video stream (supports reloading at current position during stall recovery)
   const loadStream = React.useCallback(
@@ -1057,7 +970,8 @@ export default function VideoPlayerScreen() {
       setIsLoadingSource(true);
       setSourceError(null);
       setShowManualReload(false);
-      setVideoUrl(null);
+      // Keep <VideoView> mounted during in-place reload/stall recovery so system PiP stays active;
+      // loading spinner renders via isBufferingOrLoading and sourceError still isolates errors at zIndex 40.
 
       try {
         let directUrl = '';
@@ -1108,11 +1022,15 @@ export default function VideoPlayerScreen() {
         if (requestId !== loadRequestIdRef.current) return;
 
         if (directUrl) {
+          pendingEpisodeSwitchRef.current = false;
           setVideoUrl(directUrl);
           const episodeTitle = `EPISODIO ${episodeNumber}`;
-          const seriesSubtitle = params.animeTitle || animeDetail?.title;
+          const seriesSubtitle = animeTitleParamRef.current || animeDetailRef.current?.title;
           const artworkUri =
-            thumbnailRef.current || thumbnail || animeDetail?.image || animeDetail?.thumbnail || undefined;
+            thumbnailRef.current ||
+            animeDetailRef.current?.image ||
+            animeDetailRef.current?.thumbnail ||
+            undefined;
           const isLocalSource = directUrl.startsWith('file://') || directUrl.startsWith('content://');
           const videoSource = {
             uri: directUrl,
@@ -1159,6 +1077,7 @@ export default function VideoPlayerScreen() {
           }
           player.play();
         } else {
+          setVideoUrl(null);
           setSourceError(
             params.offline === '1'
               ? "FILE OFFLINE NON TROVATO O DANNEGGIATO. SCARICA DI NUOVO L'EPISODIO."
@@ -1167,6 +1086,7 @@ export default function VideoPlayerScreen() {
         }
       } catch (err: any) {
         if (requestId !== loadRequestIdRef.current) return;
+        setVideoUrl(null);
         if (params.offline === '1') {
           setSourceError("FILE OFFLINE NON TROVATO O DANNEGGIATO. SCARICA DI NUOVO L'EPISODIO.");
         } else {
@@ -1186,6 +1106,7 @@ export default function VideoPlayerScreen() {
       serverId,
       animeId,
       player,
+      setIsOffline,
       initialResumePosition,
       params.localUri,
       params.offline,
@@ -1210,16 +1131,24 @@ export default function VideoPlayerScreen() {
   // Reset player and metadata states when navigating to a different episode
   React.useEffect(() => {
     hasNavigatedRef.current = false;
-    isNavigatingToEpisode = false;
+    setIsNavigatingToEpisode(false);
+
+    if (prevEpisodeKeyRef.current !== currentEpisodeKey) {
+      prevEpisodeKeyRef.current = currentEpisodeKey;
+      pendingEpisodeSwitchRef.current = true;
+      try {
+        player.pause();
+      } catch {}
+    }
 
     // Enforce preserved orientation on in-place episode route updates
-    const targetOrientation = params.orientation || lastPlayerOrientation;
+    const targetOrientation = params.orientation || getLastPlayerOrientation();
     if (targetOrientation === 'portrait') {
-      lastPlayerOrientation = 'portrait';
+      setLastPlayerOrientation('portrait');
       ownOrientationRef.current = 'portrait';
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     } else if (targetOrientation === 'landscape') {
-      lastPlayerOrientation = 'landscape';
+      setLastPlayerOrientation('landscape');
       ownOrientationRef.current = 'landscape';
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
     }
@@ -1238,10 +1167,10 @@ export default function VideoPlayerScreen() {
     isReloadingStreamRef.current = false;
     currentTimeRef.current = 0;
     durationRef.current = 0;
+    lastSavedTimeRef.current = 0;
     lastAdvanceTimeRef.current = 0;
     lastAdvanceTimestampRef.current = Date.now();
     setDuration(0);
-    setVideoUrl(null);
     setIsLoadingSource(true);
     setSourceError(null);
     setAniSkipResults([]);
@@ -1256,83 +1185,31 @@ export default function VideoPlayerScreen() {
     lastOverlayOpenTapRef.current = null;
     completedEpisodeNumberRef.current = null;
     clearPendingTapOpen();
-  }, [episodeId, episodeNumber, params.orientation, initialResumePosition, clearPendingTapOpen]);
+  }, [currentEpisodeKey, episodeId, episodeNumber, params.orientation, initialResumePosition, clearPendingTapOpen, ownOrientationRef, player]);
 
   // Fetch AniSkip timestamps & episode batch metadata for advancing next episode
-  React.useEffect(() => {
-    async function loadMetadataAndAniSkip() {
-      try {
-        if (loadedAnimeIdRef.current !== animeId) {
-          detailLoadedRef.current = false;
-          pureMalIdRef.current = getMappedMalIdForAnime(animeId);
-          malIdRef.current = null;
-          malDetailRetryPromiseRef.current = null;
-        }
-        if (!detailLoadedRef.current && animeId) {
-          const detail = await AnimeWorldScraper.getAnimeDetail(animeId);
-          detailLoadedRef.current = true;
-          loadedAnimeIdRef.current = animeId;
-          if (detail) {
-            setAnimeDetail(detail);
-            const statusStr = (detail.status || detail.state || '').toLowerCase();
-            const totalStr = String(detail.totalEpisodes || '').trim();
-            isOngoingRef.current =
-              totalStr.includes('?') || statusStr.includes('in corso') || statusStr.includes('ongoing');
-            if (detail.image) {
-              thumbnailRef.current = detail.image;
-              setThumbnail((prev) => prev || detail.image || '');
-            }
-            if (detail.episodes && Array.isArray(detail.episodes)) {
-              setEpisodesList(detail.episodes);
-              totalEpisodesRef.current = detail.totalEpisodes ?? detail.episodes.length;
-              const currIdx = detail.episodes.findIndex(
-                (e) => e.id === episodeId || e.number === episodeNumber
-              );
-              if (currIdx >= 0 && currIdx + 1 < detail.episodes.length) {
-                const nextEp = detail.episodes[currIdx + 1];
-                nextEpisodeRef.current = {
-                  id: nextEp.id,
-                  number: nextEp.number,
-                  dataId: nextEp.dataId,
-                };
-              } else {
-                nextEpisodeRef.current = null;
-              }
-            }
-            if (typeof detail.malId === 'number' && Number.isFinite(detail.malId) && detail.malId > 0) {
-              pureMalIdRef.current = Math.floor(detail.malId);
-              recordAnimeMalMapping(detail);
-            } else {
-              pureMalIdRef.current = getMappedMalIdForAnime(animeId);
-            }
-            const malId = detail.malId || detail.anilistId;
-            if (malId) {
-              malIdRef.current = Number(malId);
-            }
-            if (completedEpisodeNumberRef.current !== null) {
-              triggerMalAutoSyncIfCompleted(completedEpisodeNumberRef.current);
-            }
-          }
-        }
-
-        if (malIdRef.current && aniSkipResultsRef.current.length === 0) {
-          const skips = await AniSkipService.getSkipTimes({
-            malId: malIdRef.current,
-            episodeNumber,
-            episodeLength: durationRef.current || duration,
-          });
-          aniSkipResultsRef.current = skips || [];
-          setAniSkipResults(skips || []);
-        }
-      } catch {
-        // AniSkip is optional, ignore failure
-      }
-    }
-
-    if (animeId && episodeNumber) {
-      loadMetadataAndAniSkip();
-    }
-  }, [animeId, episodeNumber, episodeId, triggerMalAutoSyncIfCompleted]);
+  usePlayerMetadataAndAniSkip({
+    animeId,
+    episodeId,
+    episodeNumber,
+    setAnimeDetail,
+    setEpisodesList,
+    setThumbnail,
+    setAniSkipResults,
+    thumbnailRef,
+    totalEpisodesRef,
+    isOngoingRef,
+    nextEpisodeRef,
+    detailLoadedRef,
+    loadedAnimeIdRef,
+    malIdRef,
+    pureMalIdRef,
+    malDetailRetryPromiseRef,
+    completedEpisodeNumberRef,
+    aniSkipResultsRef,
+    durationRef,
+    triggerMalAutoSyncIfCompleted,
+  });
 
   // Auto-hide controls after 4 seconds of inactivity
   const resetControlsTimer = React.useCallback(() => {
@@ -1449,11 +1326,11 @@ export default function VideoPlayerScreen() {
 
     // Smartphones auto-rotate to portrait for comfortable comment reading; tablets retain active orientation
     if (!tablet && prevOrient === 'landscape') {
-      lastPlayerOrientation = 'portrait';
+      setLastPlayerOrientation('portrait');
       ownOrientationRef.current = 'portrait';
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
     }
-  }, [clearPendingTapOpen, clearActiveSkipFeedback]);
+  }, [clearPendingTapOpen, clearActiveSkipFeedback, ownOrientationRef]);
 
   const handleCloseCommentsPiP = React.useCallback(() => {
     Haptics.selectionAsync().catch(() => {});
@@ -1472,7 +1349,7 @@ export default function VideoPlayerScreen() {
     const tablet = isTabletViewport(curW, curH);
 
     if (!tablet && savedOrient) {
-      lastPlayerOrientation = savedOrient;
+      setLastPlayerOrientation(savedOrient);
       ownOrientationRef.current = savedOrient;
       ScreenOrientation.lockAsync(
         savedOrient === 'portrait'
@@ -1481,7 +1358,7 @@ export default function VideoPlayerScreen() {
       ).catch(() => {});
     }
     enforcePlayerImmersiveBars();
-  }, [commentsPipPan, commentsPipScaleAnim, enforcePlayerImmersiveBars]);
+  }, [commentsPipPan, commentsPipScaleAnim, enforcePlayerImmersiveBars, ownOrientationRef]);
 
   // Track keyboard height while in-app comments PiP is active so mini-player stays unobstructed
   React.useEffect(() => {
@@ -1620,12 +1497,12 @@ export default function VideoPlayerScreen() {
       targetEp: Episode | { id: string; number: number; dataId?: string; thumbnail?: string },
       options?: { markCurrentCompleted?: boolean }
     ) => {
-      isNavigatingToEpisode = true;
+      setIsNavigatingToEpisode(true);
       hasNavigatedRef.current = true;
       const { width: curW, height: curH } = Dimensions.get('window');
       const activeOrientation: 'landscape' | 'portrait' =
-        lastPlayerOrientation || (curW > curH ? 'landscape' : 'portrait');
-      lastPlayerOrientation = activeOrientation;
+        getLastPlayerOrientation() || (curW > curH ? 'landscape' : 'portrait');
+      setLastPlayerOrientation(activeOrientation);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       const savePos =
         options?.markCurrentCompleted && durationRef.current > 0
@@ -1733,11 +1610,13 @@ export default function VideoPlayerScreen() {
     }
 
     skipTimeoutRef.current = setTimeout(() => {
+      skipTimeoutRef.current = null;
       Animated.timing(skipAnim, {
         toValue: 0,
         duration: 250,
         useNativeDriver: true,
       }).start(() => {
+        if (!isMountedRef.current) return;
         setCumulativeSkip(null);
         accumulatedSkipRef.current = null;
       });
@@ -1766,7 +1645,10 @@ export default function VideoPlayerScreen() {
     resetControlsTimer();
     setHudIndicator({ type: 'speed', value: `${speed}X` });
     if (hudTimeoutRef.current) clearTimeout(hudTimeoutRef.current);
-    hudTimeoutRef.current = setTimeout(() => setHudIndicator(null), 1200);
+    hudTimeoutRef.current = setTimeout(() => {
+      hudTimeoutRef.current = null;
+      setHudIndicator(null);
+    }, 1200);
   };
 
   const handleCycleSpeed = () => {
@@ -1999,7 +1881,10 @@ export default function VideoPlayerScreen() {
     .onEnd(() => {
       AppStorage.setPlayerBrightness(screenBrightnessRef.current);
       if (hudTimeoutRef.current) clearTimeout(hudTimeoutRef.current);
-      hudTimeoutRef.current = setTimeout(() => setHudIndicator(null), 1200);
+      hudTimeoutRef.current = setTimeout(() => {
+        hudTimeoutRef.current = null;
+        setHudIndicator(null);
+      }, 1200);
     })
     .runOnJS(true);
 
@@ -2105,6 +1990,12 @@ export default function VideoPlayerScreen() {
                 clearTimeout(pipStopTimerRef.current);
                 pipStopTimerRef.current = null;
               }
+              if (pipResumeTimersRef.current.length > 0) {
+                for (const timer of pipResumeTimersRef.current) {
+                  clearTimeout(timer);
+                }
+                pipResumeTimersRef.current = [];
+              }
               isInPiPRef.current = true;
               setIsSystemPiPActive(true);
               wasPlayingInPiPRef.current = player.playing;
@@ -2145,8 +2036,14 @@ export default function VideoPlayerScreen() {
                   }
                 }
               }, 500);
+              if (pipResumeTimersRef.current.length > 0) {
+                for (const timer of pipResumeTimersRef.current) {
+                  clearTimeout(timer);
+                }
+                pipResumeTimersRef.current = [];
+              }
               const resumeFromPiP = () => {
-                if (isInPiPRef.current || AppState.currentState !== 'active') {
+                if (!isMountedRef.current || isInPiPRef.current || AppState.currentState !== 'active') {
                   return;
                 }
                 enforcePlayerImmersiveBars();
@@ -2187,8 +2084,9 @@ export default function VideoPlayerScreen() {
               if (AppState.currentState === 'active' && wasPlayingInPiPRef.current) {
                 resumeFromPiP();
               } else {
-                setTimeout(resumeFromPiP, 150);
-                setTimeout(resumeFromPiP, 300);
+                const t1 = setTimeout(resumeFromPiP, 150);
+                const t2 = setTimeout(resumeFromPiP, 300);
+                pipResumeTimersRef.current = [t1, t2];
               }
             }}
           />

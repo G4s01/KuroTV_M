@@ -166,7 +166,14 @@ export function parseDetailPage(
     $("a[href*='myanimelist.net/anime/']").first().attr("href") ||
     undefined;
   const malDataId = malEl.attr("data-id") || malEl.attr("data-mal-id");
-  const malId = malDataId ? parseInt(malDataId, 10) : extractMalId(malHref);
+  const trimmedMalDataId = malDataId ? malDataId.trim() : "";
+  const parsedMalDataId = /^\d+$/.test(trimmedMalDataId)
+    ? parseInt(trimmedMalDataId, 10)
+    : NaN;
+  const malId =
+    Number.isFinite(parsedMalDataId) && parsedMalDataId > 0
+      ? parsedMalDataId
+      : extractMalId(malHref);
 
   // 6b. Trailer extraction
   let trailerUrl: string | undefined = undefined;

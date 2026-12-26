@@ -1,4 +1,4 @@
-import axios, { type AxiosInstance } from 'axios';
+import { create as createAxios, type AxiosInstance } from 'axios';
 import * as WebBrowser from 'expo-web-browser';
 import { AppStorage, StorageKeys } from '../storage/app-storage';
 import {
@@ -160,8 +160,8 @@ export function shouldRevokeMalSessionOnRefreshError(
   status?: number,
   errorCode?: string | null
 ): boolean {
-  if (status === 401 || status === 403) return true;
-  if (status === 400 && errorCode) {
+  if (status === 401) return true;
+  if ((status === 400 || status === 403) && errorCode) {
     const normalized = errorCode.toLowerCase().trim();
     return normalized === 'invalid_grant' || normalized === 'invalid_client';
   }
@@ -191,7 +191,7 @@ function extractHttpErrorInfo(err: any): {
 }
 
 class MalAuthServiceClass {
-  private http: AxiosInstance = axios.create({ timeout: 15000 });
+  private http: AxiosInstance = createAxios({ timeout: 15000 });
   private listeners = new Set<MalAuthListener>();
   private refreshInFlight: Promise<string> | null = null;
   private loginInFlight = false;
@@ -201,7 +201,7 @@ class MalAuthServiceClass {
   private lastLoginCallbackResult: { state: string; result: MalAuthLoginResult } | null = null;
 
   setHttpClientForTest(client?: AxiosInstance | null): void {
-    this.http = client || axios.create({ timeout: 15000 });
+    this.http = client || createAxios({ timeout: 15000 });
   }
 
   isLoginInFlight(): boolean {

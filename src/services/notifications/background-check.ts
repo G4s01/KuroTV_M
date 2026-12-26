@@ -155,7 +155,24 @@ export interface RunEpisodeCheckResult {
   newEpisodes: EpisodeNotificationInput[];
 }
 
-export async function runEpisodeNotificationCheck(
+let inFlightEpisodeCheck: Promise<RunEpisodeCheckResult> | null = null;
+
+export function runEpisodeNotificationCheck(
+  options: RunEpisodeCheckOptions = {}
+): Promise<RunEpisodeCheckResult> {
+  if (inFlightEpisodeCheck) {
+    return inFlightEpisodeCheck;
+  }
+  const runPromise = executeEpisodeNotificationCheck(options).finally(() => {
+    if (inFlightEpisodeCheck === runPromise) {
+      inFlightEpisodeCheck = null;
+    }
+  });
+  inFlightEpisodeCheck = runPromise;
+  return runPromise;
+}
+
+async function executeEpisodeNotificationCheck(
   options: RunEpisodeCheckOptions = {}
 ): Promise<RunEpisodeCheckResult> {
   const now = options.now ?? Date.now();

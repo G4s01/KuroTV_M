@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { View, ScrollView, BackHandler } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -57,27 +57,44 @@ export default function SourceSettingsScreen() {
   const [customUrl, setCustomUrl] = useState<string>(() => {
     const customDomain = AppStorage.getCustomDomain();
     if (customDomain) {
-      return customDomain.startsWith('http') ? customDomain : `https://${customDomain}`;
+      return /^https?:\/\//i.test(customDomain)
+        ? customDomain.replace(/^https?:\/\//i, (s) => s.toLowerCase())
+        : `https://${customDomain}`;
     }
     return scraperConfig.getBaseUrl();
   });
 
   const [sourceNotice, setSourceNotice] = useState<string | null>(null);
+  const sourceNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (sourceNoticeTimerRef.current) {
+        clearTimeout(sourceNoticeTimerRef.current);
+        sourceNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const showSourceNotice = (msg: string) => {
     setSourceNotice(msg);
-    setTimeout(() => {
+    if (sourceNoticeTimerRef.current) {
+      clearTimeout(sourceNoticeTimerRef.current);
+    }
+    sourceNoticeTimerRef.current = setTimeout(() => {
+      sourceNoticeTimerRef.current = null;
       setSourceNotice(null);
     }, 4000);
   };
 
   const handleSelectQuickDomain = (tld: string) => {
     Haptics.selectionAsync().catch(() => {});
-    const clean = tld.replace(/^\.+/, '').trim().toLowerCase();
+    const clean = tld.trim().replace(/^\.+/, '').toLowerCase();
+    if (!clean) return;
     setSelectedTld(clean);
     const newBase = `https://www.animeworld.${clean}`;
     setCustomUrl(newBase);
-    AppStorage.setTld(clean);
+    AppStorage.saveSettings({ tld: clean });
     showSourceNotice(`SORGENTE AGGIORNATA: .${clean.toUpperCase()}`);
   };
 
@@ -87,18 +104,23 @@ export default function SourceSettingsScreen() {
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
-    if (typeof trimmed === 'string' && !trimmed.includes('.') && !trimmed.includes('/')) {
-      const cleanTld = trimmed.toLowerCase();
+    const withoutLeadingDots = trimmed.replace(/^\.+/, '');
+    if (!withoutLeadingDots) return;
+
+    if (!withoutLeadingDots.includes('.') && !withoutLeadingDots.includes('/')) {
+      const cleanTld = withoutLeadingDots.trim().toLowerCase();
+      if (!cleanTld) return;
       setSelectedTld(cleanTld);
-      AppStorage.setTld(cleanTld);
+      AppStorage.saveSettings({ tld: cleanTld });
       setCustomUrl(`https://www.animeworld.${cleanTld}`);
       showSourceNotice(`SORGENTE AGGIORNATA: .${cleanTld.toUpperCase()}`);
       return;
     }
 
-    const fullUrl = trimmed.startsWith('http://') || trimmed.startsWith('https://')
-      ? trimmed
-      : `https://${trimmed}`;
+    const stripped = trimmed.replace(/\/+$/, '');
+    const fullUrl = /^https?:\/\//i.test(stripped)
+      ? stripped.replace(/^https?:\/\//i, (s) => s.toLowerCase())
+      : `https://${stripped}`;
 
     try {
       const parsed = new URL(fullUrl);
@@ -135,7 +157,11 @@ export default function SourceSettingsScreen() {
         } catch {
           setSelectedTld('');
         }
-        setCustomUrl(custom.startsWith('http') ? custom : `https://${custom}`);
+        setCustomUrl(
+          /^https?:\/\//i.test(custom)
+            ? custom.replace(/^https?:\/\//i, (s) => s.toLowerCase())
+            : `https://${custom}`
+        );
       } else {
         setSelectedTld(AppStorage.getTld());
         setCustomUrl(scraperConfig.getBaseUrl());
