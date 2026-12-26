@@ -22,6 +22,7 @@ import { EpisodeItem } from '@/components/EpisodeItem';
 import { AnimeDetailScreenSkeleton } from '@/components/skeleton';
 import { ServerBottomSheet } from '@/components/ServerBottomSheet';
 import { BatchBottomSheet, type EpisodeBatch } from '@/components/BatchBottomSheet';
+import { CommentsModal } from '@/components/comments';
 import { DownloadService, type DownloadStatus } from '@/services/downloads';
 import { MalStatusPill } from '@/components/mal';
 import {
@@ -34,7 +35,7 @@ import {
   findEpisodeByDeepLinkToken,
 } from '@/components/anime';
 import { useResponsiveLayout } from '@/hooks';
-import type { Episode, VideoServer } from '@/types';
+import type { CommentScope, Episode, VideoServer } from '@/types';
 import { animeDetailStyles as styles } from '@/components/anime/anime.styles';
 
 export default function AnimeDetailScreen() {
@@ -72,12 +73,18 @@ export default function AnimeDetailScreen() {
   const [isServerSheetVisible, setIsServerSheetVisible] = React.useState(false);
   const [isBatchSheetVisible, setIsBatchSheetVisible] = React.useState(false);
   const [isDownloadSheetVisible, setIsDownloadSheetVisible] = React.useState(false);
+  const [commentsState, setCommentsState] = React.useState<{
+    open: boolean;
+    scope: CommentScope;
+    episode: Episode | null;
+  }>({ open: false, scope: 'anime', episode: null });
   const [viewMode, setViewMode] = React.useState<'grid' | 'list'>('grid');
   const [activeBatchId, setActiveBatchId] = React.useState<string>('batch-0');
   const [focusTick, setFocusTick] = React.useState(0);
 
   React.useEffect(() => {
     setActiveBatchId('batch-0');
+    setCommentsState({ open: false, scope: 'anime', episode: null });
   }, [animeId]);
 
   React.useEffect(() => {
@@ -465,6 +472,14 @@ export default function AnimeDetailScreen() {
     { id: '9', name: 'AnimeWorld Server (Default)' },
   ];
 
+  const handleOpenSeriesComments = React.useCallback(() => {
+    setCommentsState({ open: true, scope: 'anime', episode: null });
+  }, []);
+
+  const handleOpenEpisodeComments = React.useCallback((ep: Episode) => {
+    setCommentsState({ open: true, scope: 'episode', episode: ep });
+  }, []);
+
   const portraitHeaderElement = React.useMemo(() => {
     if (!anime) return null;
     return (
@@ -506,6 +521,7 @@ export default function AnimeDetailScreen() {
           theme={theme}
           onOpenBatchSheet={() => setIsBatchSheetVisible(true)}
           onChangeViewMode={(mode) => setViewMode(mode)}
+          onOpenComments={handleOpenSeriesComments}
         />
       </View>
     );
@@ -522,6 +538,7 @@ export default function AnimeDetailScreen() {
     batches.length,
     currentBatch?.label,
     viewMode,
+    handleOpenSeriesComments,
   ]);
 
   const tabletDetailHeaderElement = React.useMemo(() => {
@@ -541,6 +558,7 @@ export default function AnimeDetailScreen() {
           theme={theme}
           onOpenBatchSheet={() => setIsBatchSheetVisible(true)}
           onChangeViewMode={(mode) => setViewMode(mode)}
+          onOpenComments={handleOpenSeriesComments}
         />
       </View>
     );
@@ -552,6 +570,7 @@ export default function AnimeDetailScreen() {
     batches.length,
     currentBatch?.label,
     viewMode,
+    handleOpenSeriesComments,
   ]);
 
   return (
@@ -676,6 +695,7 @@ export default function AnimeDetailScreen() {
                     downloadStatus={downloadMap.get(item.number) || 'none'}
                     onPress={() => navigateToEpisode(item)}
                     onDownloadPress={() => handleDownloadSingleEpisode(item)}
+                    onCommentsPress={() => handleOpenEpisodeComments(item)}
                   />
                 );
               }}
@@ -705,6 +725,7 @@ export default function AnimeDetailScreen() {
                 downloadStatus={downloadMap.get(item.number) || 'none'}
                 onPress={() => navigateToEpisode(item)}
                 onDownloadPress={() => handleDownloadSingleEpisode(item)}
+                onCommentsPress={() => handleOpenEpisodeComments(item)}
               />
             );
           }}
@@ -740,6 +761,23 @@ export default function AnimeDetailScreen() {
         onDownloadBatches={handleDownloadBatches}
         onDownloadRange={handleDownloadRange}
       />
+
+      {/* Comments Modal (Series & Episode Read-Only) */}
+      {anime && (
+        <CommentsModal
+          isVisible={commentsState.open}
+          onClose={() => setCommentsState((prev) => ({ ...prev, open: false }))}
+          animeId={anime.id}
+          animeTitle={anime.title}
+          animeCommentInfo={anime.commentInfo}
+          initialScope={commentsState.scope}
+          episode={commentsState.episode}
+          episodes={episodes}
+          onSelectEpisode={(ep) =>
+            setCommentsState({ open: true, scope: 'episode', episode: ep })
+          }
+        />
+      )}
     </View>
   );
 }

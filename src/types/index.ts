@@ -1,4 +1,5 @@
 export * from './anime';
+export * from './comment';
 export * from './scraper';
 export * from './aniskip';
 export type {

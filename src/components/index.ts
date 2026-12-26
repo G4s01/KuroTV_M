@@ -18,4 +18,5 @@ export * from './settings';
 export * from './home';
 export * from './skeleton';
 export * from './mal';
+export * from './comments';
 export * from './TabletNavigationRail';

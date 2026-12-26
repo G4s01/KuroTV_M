@@ -4,6 +4,10 @@ import { CookieJar } from "./cookie-jar";
 import { scraperConfig } from "./config";
 import { resolveUrl } from "./utils";
 
+export type HttpResponse<T = unknown> = AxiosResponse<T> & {
+  finalUrl?: string;
+};
+
 export interface HttpClientOptions {
   cookieJar?: CookieJar;
   timeout?: number;
@@ -45,7 +49,7 @@ export class HttpClient {
   public async get<T = unknown>(
     url: string,
     config?: AxiosRequestConfig,
-  ): Promise<AxiosResponse<T>> {
+  ): Promise<HttpResponse<T>> {
     return this.request<T>(url, { ...config, method: "GET" });
   }
 
@@ -53,7 +57,7 @@ export class HttpClient {
     url: string,
     data?: unknown,
     config?: AxiosRequestConfig,
-  ): Promise<AxiosResponse<T>> {
+  ): Promise<HttpResponse<T>> {
     return this.request<T>(url, { ...config, method: "POST", data });
   }
 
@@ -61,7 +65,7 @@ export class HttpClient {
     initialUrl: string,
     config: AxiosRequestConfig = {},
     redirectCount = 0,
-  ): Promise<AxiosResponse<T>> {
+  ): Promise<HttpResponse<T>> {
     let currentUrl = initialUrl;
     if (
       !currentUrl.startsWith("http://") &&
@@ -220,7 +224,14 @@ export class HttpClient {
       }
     }
 
-    return response;
+    const enriched = response as HttpResponse<T>;
+    const xhrUrl = (response.request as { responseURL?: unknown } | undefined)
+      ?.responseURL;
+    enriched.finalUrl =
+      typeof xhrUrl === "string" && /^https?:\/\//i.test(xhrUrl)
+        ? xhrUrl
+        : currentUrl;
+    return enriched;
   }
 
   private extractAndSaveCookies(

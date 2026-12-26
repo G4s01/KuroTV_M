@@ -46,6 +46,28 @@ if (!fs.existsSync(filePath)) {
   process.exit(1);
 }
 
+if (
+  key.startsWith('/') ||
+  key.includes('..') ||
+  key.includes('\\') ||
+  key.includes('\0')
+) {
+  console.error(`Errore sicurezza: chiave R2 non valida: '${key}'`);
+  process.exit(1);
+}
+
+const sharedBucketName = process.env.R2_PRIVATE_BUCKET_NAME || 'kuro-tv';
+if (
+  (bucket === 'kuro-tv' || bucket === sharedBucketName) &&
+  !key.startsWith('mobile/') &&
+  process.env.ALLOW_NON_MOBILE_R2_UPLOAD !== '1'
+) {
+  console.error(
+    `Errore sicurezza: KuroTV Mobile può caricare solo sotto 'mobile/' nel bucket condiviso '${bucket}' (ricevuto: '${key}').`
+  );
+  process.exit(1);
+}
+
 function detectContentType(targetPath, customType) {
   if (customType) return customType;
   if (targetPath.endsWith('.apk')) return 'application/vnd.android.package-archive';
@@ -85,7 +107,7 @@ function renderProgressBar(uploaded, total, startTime) {
 async function uploadViaCloudflareApi(accountId, token, targetBucket, targetKey, targetFilePath, totalBytes, mimeType) {
   return new Promise((resolve, reject) => {
     const encodedBucket = encodeURIComponent(targetBucket);
-    // Key may contain subpaths (e.g. secure-backups/kurotv-backup.enc); encode each segment preserving '/'
+    // Key may contain subpaths (e.g. mobile/secure-backups/kurotv-backup.enc); encode each segment preserving '/'
     const encodedKey = targetKey.split('/').map(encodeURIComponent).join('/');
     const targetUrl = new URL(`https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${encodedBucket}/objects/${encodedKey}`);
 

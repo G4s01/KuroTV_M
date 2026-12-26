@@ -1,17 +1,16 @@
 #!/usr/bin/env node
 /**
- * KuroTV - Cloudflare R2 Storage Cleanup Tool
+ * KuroTV Mobile - Cloudflare R2 Storage Cleanup Tool
  *
- * Scans Cloudflare R2 buckets (private bucket 'kuro-tv' and legacy bucket 'kurotv-releases')
- * and purges legacy versioned APKs (e.g. kurotv-v*.apk) to save storage space.
+ * Scans the shared Cloudflare R2 bucket (default: 'kuro-tv') and purges ONLY
+ * stale mobile APKs under the isolated `mobile/` prefix.
  *
- * Preserves ONLY:
- * - manifest.json
- * - latest.apk
- * - latest-arm64-v8a.apk
- * - latest-armeabi-v7a.apk
- * - latest-x86_64.apk
- * - secure-backups/* (if present)
+ * Strictly protects:
+ * - tv/* (all Android TV releases, manifests, and backups)
+ * - desktop/* (all Desktop releases, manifests, signatures, and backups)
+ * - manifest.json, latest.apk (root legacy aliases)
+ * - mobile/manifest.json, mobile/latest.apk (canonical mobile release)
+ * - secure-backups/, tv/secure-backups/, mobile/secure-backups/, desktop/secure-backups/
  *
  * Usage:
  *   node scripts/clean-r2-old-versions.mjs [--dry-run] [--yes] [bucket-name]
@@ -20,7 +19,7 @@
 import fs from 'fs';
 import path from 'path';
 import https from 'https';
-import { URL } from 'url';
+import { URL, pathToFileURL } from 'url';
 import readline from 'readline';
 
 function loadEnvFile(envPath) {
@@ -61,22 +60,43 @@ const bucketsToClean = targetBucketsFromArgs.length > 0
   ? targetBucketsFromArgs
   : [privateBucket].filter(Boolean);
 
-const PROTECTED_KEYS = new Set([
+export const PROTECTED_KEYS = new Set([
   'manifest.json',
   'latest.apk',
+  'tv/manifest.json',
+  'tv/latest-arm64-v8a.apk',
+  'tv/latest-armeabi-v7a.apk',
+  'tv/latest-x86_64.apk',
   'mobile/manifest.json',
   'mobile/latest.apk',
+  'desktop/latest.json',
+  'desktop/manifest.json',
 ]);
 
-function isDeletableOldVersion(key) {
+export function isDeletableOldVersion(key) {
+  if (typeof key !== 'string' || key.length === 0) return false;
   if (PROTECTED_KEYS.has(key)) return false;
-  if (key.startsWith('secure-backups/') || key.startsWith('mobile/secure-backups/')) return false;
+  if (
+    key.includes('..') ||
+    key.includes('\\') ||
+    key.includes('\0') ||
+    /(^|\/)secure-backups(\/|$)/i.test(key) ||
+    key.startsWith('secure-backups/') ||
+    key.startsWith('tv/secure-backups/') ||
+    key.startsWith('mobile/secure-backups/') ||
+    key.startsWith('desktop/secure-backups/') ||
+    key.startsWith('tv/') ||
+    key.startsWith('desktop/')
+  ) {
+    return false;
+  }
 
-  // Stale versioned or duplicate architecture APK patterns
-  if (/^mobile\/kurotv-mobile-v.*\.apk$/i.test(key)) return true;
-  if (/^kurotv-v.*\.apk$/i.test(key)) return true;
-  if (/^app-.*\.apk$/i.test(key)) return true;
-  if (/latest-.*\.apk$/i.test(key)) return true;
+  // Only inspect stale mobile artifacts directly under mobile/ (never delete TV or Desktop releases)
+  if (!key.startsWith('mobile/')) return false;
+
+  if (/^mobile\/kurotv-mobile-v[^/]*\.apk$/i.test(key)) return true;
+  if (/^mobile\/app-[^/]*\.apk$/i.test(key)) return true;
+  if (/^mobile\/latest-[^/]*\.apk$/i.test(key)) return true;
 
   return false;
 }
@@ -97,28 +117,56 @@ async function listBucketObjects(bucket) {
   // Strategy 1: Cloudflare REST API v4 (preferred when CLOUDFLARE_API_TOKEN is available, zero external dependencies)
   if (accountId && apiToken) {
     try {
-      const targetUrl = new URL(`https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${encodeURIComponent(bucket)}/objects`);
-      const res = await new Promise((resolve, reject) => {
-        https.get(targetUrl, {
-          headers: {
-            Authorization: `Bearer ${apiToken}`,
-            'User-Agent': 'KuroTV-R2-Cleaner',
-          },
-        }, (res) => {
-          let data = '';
-          res.on('data', chunk => data += chunk);
-          res.on('end', () => {
-            if (res.statusCode >= 200 && res.statusCode < 300) {
-              try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
-            } else {
-              reject(new Error(`HTTP ${res.statusCode}: ${data}`));
-            }
-          });
-        }).on('error', reject);
-      });
+      const items = [];
+      let cursor = undefined;
+      const seenCursors = new Set();
 
-      const rawItems = res.result || [];
-      const items = rawItems.map(obj => ({ key: obj.key, size: obj.size || 0 }));
+      do {
+        const targetUrl = new URL(`https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${encodeURIComponent(bucket)}/objects`);
+        if (cursor) {
+          targetUrl.searchParams.set('cursor', cursor);
+        }
+
+        const res = await new Promise((resolve, reject) => {
+          https.get(targetUrl, {
+            headers: {
+              Authorization: `Bearer ${apiToken}`,
+              'User-Agent': 'KuroTV-R2-Cleaner',
+            },
+          }, (res) => {
+            let data = '';
+            res.on('data', chunk => data += chunk);
+            res.on('end', () => {
+              if (res.statusCode >= 200 && res.statusCode < 300) {
+                try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
+              } else {
+                reject(new Error(`HTTP ${res.statusCode}: ${data}`));
+              }
+            });
+          }).on('error', reject);
+        });
+
+        const rawItems = res.result || [];
+        for (const obj of rawItems) {
+          if (obj && typeof obj.key === 'string') {
+            items.push({ key: obj.key, size: obj.size || 0 });
+          }
+        }
+
+        const resultInfo = res.result_info || {};
+        const isTruncated = Boolean(resultInfo.is_truncated || resultInfo.truncated);
+        const nextCursor = typeof resultInfo.cursor === 'string' && resultInfo.cursor.length > 0
+          ? resultInfo.cursor
+          : undefined;
+
+        if (isTruncated && nextCursor && !seenCursors.has(nextCursor)) {
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+        } else {
+          cursor = undefined;
+        }
+      } while (cursor);
+
       return { source: 'cf-api', items, accountId, apiToken };
     } catch (err) {
       console.warn(`[Cleanup] Cloudflare API list failed for '${bucket}': ${err.message}. Trying S3 fallback...`);
@@ -271,6 +319,10 @@ async function main() {
 
     console.log(`  Eliminazione in corso da '${bucket}'...`);
     for (const obj of deletableObjects) {
+      if (!obj.key.startsWith('mobile/') || !isDeletableOldVersion(obj.key)) {
+        console.error(`   ❌ Blocco sicurezza: chiave rifiutata '${obj.key}'`);
+        continue;
+      }
       try {
         await deleteBucketObject(bucket, obj.key, listResult);
         console.log(`   ✔ Eliminato: ${obj.key}`);
@@ -294,8 +346,14 @@ async function main() {
   console.log('═══════════════════════════════════════════════════════════════════');
 }
 
-main().catch((err) => {
-  console.error('\n❌ Errore irreversibile:', err.message || err);
-  process.exit(1);
-});
+const isDirectExecution = Boolean(
+  process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url
+);
+
+if (isDirectExecution) {
+  main().catch((err) => {
+    console.error('\n❌ Errore irreversibile:', err.message || err);
+    process.exit(1);
+  });
+}
 

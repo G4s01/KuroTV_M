@@ -3,6 +3,8 @@ export * from './PlayerTimeline';
 export * from './PlayerFooter';
 export * from './PlayerEpisodesCarouselSheet';
 export * from './PlayerInfoSheet';
+export * from './PlayerMiniPipOverlay';
+export * from './comments-pip';
 export * from './playback-state';
 export * from './device-controls';
 export * from './tap-gestures';

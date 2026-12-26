@@ -13,6 +13,7 @@ interface EpisodeItemProps {
   downloadStatus?: 'none' | 'queued' | 'downloading' | 'paused' | 'completed' | 'error';
   onPress: () => void;
   onDownloadPress?: () => void;
+  onCommentsPress?: () => void;
 }
 
 export const EpisodeItem: React.FC<EpisodeItemProps> = React.memo(({
@@ -23,6 +24,7 @@ export const EpisodeItem: React.FC<EpisodeItemProps> = React.memo(({
   downloadStatus = 'none',
   onPress,
   onDownloadPress,
+  onCommentsPress,
 }) => {
   const { theme } = useTheme();
   const handlePress = () => {
@@ -57,6 +59,26 @@ export const EpisodeItem: React.FC<EpisodeItemProps> = React.memo(({
             </Text>
           )}
         </View>
+
+        {onCommentsPress && (
+          <Pressable
+            style={styles.gridCommentsBtn}
+            onPress={(e) => {
+              e.stopPropagation();
+              Haptics.selectionAsync().catch(() => {});
+              onCommentsPress();
+            }}
+            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+            accessibilityRole="button"
+            accessibilityLabel={`COMMENTI EPISODIO ${episode.number}`}
+          >
+            <Ionicons
+              name="chatbubble-outline"
+              size={12}
+              color={isCurrent ? getContrastTextColor(theme.colors.primary) : theme.colors.textMuted}
+            />
+          </Pressable>
+        )}
 
         {onDownloadPress && (
           <Pressable
@@ -174,6 +196,22 @@ export const EpisodeItem: React.FC<EpisodeItemProps> = React.memo(({
       </View>
 
       <View style={styles.actionsRow}>
+        {onCommentsPress && (
+          <Pressable
+            style={styles.downloadBtn}
+            onPress={(e) => {
+              e.stopPropagation();
+              Haptics.selectionAsync().catch(() => {});
+              onCommentsPress();
+            }}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={`COMMENTI EPISODIO ${episode.number}`}
+          >
+            <Ionicons name="chatbubble-outline" size={19} color={theme.colors.textMuted} />
+          </Pressable>
+        )}
+
         {onDownloadPress && (
           <Pressable
             style={styles.downloadBtn}
@@ -326,12 +364,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  gridCommentsBtn: {
+    position: 'absolute',
+    top: 2,
+    left: 2,
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
   gridDownloadBtn: {
     position: 'absolute',
     top: 2,
     right: 2,
-    width: 20,
-    height: 20,
+    width: 22,
+    height: 22,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 2,
@@ -345,7 +393,7 @@ const styles = StyleSheet.create({
   gridContainer: {
     flex: 1,
     minHeight: oledTheme.spacing.minTouchTarget,
-    height: 52,
+    height: 56,
     margin: 4,
     backgroundColor: oledTheme.colors.surface,
     borderRadius: oledTheme.radius.md,

@@ -12,6 +12,7 @@ export interface AnimeControlsBarProps {
   theme: Theme;
   onOpenBatchSheet: () => void;
   onChangeViewMode: (mode: 'grid' | 'list') => void;
+  onOpenComments?: () => void;
 }
 
 export const AnimeControlsBar = React.memo<AnimeControlsBarProps>(
@@ -23,6 +24,7 @@ export const AnimeControlsBar = React.memo<AnimeControlsBarProps>(
     theme,
     onOpenBatchSheet,
     onChangeViewMode,
+    onOpenComments,
   }) {
     const activeIconColor = getContrastTextColor(theme.colors.primary);
     const compactBatchLabel = currentBatchLabel
@@ -79,6 +81,37 @@ export const AnimeControlsBar = React.memo<AnimeControlsBarProps>(
         </View>
 
         <View style={styles.controlsRight}>
+          {onOpenComments && (
+            <Pressable
+              style={[
+                styles.commentsBtn,
+                {
+                  backgroundColor: theme.colors.card,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                onOpenComments();
+              }}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="COMMENTI SERIE"
+            >
+              <Ionicons
+                name="chatbubble-outline"
+                size={15}
+                color={theme.colors.text}
+              />
+              <Text
+                style={[styles.commentsBtnText, { color: theme.colors.text }]}
+                numberOfLines={1}
+              >
+                COMMENTI
+              </Text>
+            </Pressable>
+          )}
+
           <View
             style={[
               styles.viewModeToggle,
@@ -182,6 +215,24 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: 'bold',
     fontFamily: oledTheme.typography.caption.fontFamily,
+  },
+  commentsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: oledTheme.radius.md,
+    borderWidth: 1,
+    minHeight: 36,
+    flexShrink: 0,
+  },
+  commentsBtnText: {
+    fontSize: 10,
+    fontWeight: '800',
+    fontFamily: oledTheme.typography.caption.fontFamily,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
   },
   viewModeToggle: {
     flexDirection: 'row',

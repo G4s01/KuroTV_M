@@ -27,6 +27,7 @@ export interface PlayerFooterProps {
   onOpenSpeedSheet: () => void;
   onToggleFullscreen: () => void;
   onOpenEpisodes?: () => void;
+  onOpenComments?: () => void;
   onScrubbingChange?: (isScrubbing: boolean) => void;
   aniSkipResults?: AniSkipResult[];
   isLocalSource?: boolean;
@@ -50,6 +51,7 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
   onOpenSpeedSheet,
   onToggleFullscreen,
   onOpenEpisodes,
+  onOpenComments,
   onScrubbingChange,
   aniSkipResults,
   isLocalSource = false,
@@ -122,7 +124,19 @@ export const PlayerFooter = React.memo<PlayerFooterProps>(function PlayerFooter(
           initialTime={initialTime}
         />
 
-        <View style={styles.footerRight}>
+        <View style={[styles.footerRight, !isLandscape && styles.footerRightCompact]}>
+          {onOpenComments && (
+            <Pressable
+              style={styles.fullscreenBtn}
+              onPress={onOpenComments}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="COMMENTI EPISODIO E ANIME"
+            >
+              <Ionicons name="chatbubble-outline" size={20} color="#FFFFFF" />
+            </Pressable>
+          )}
+
           {onOpenEpisodes && (
             <Pressable
               style={styles.fullscreenBtn}
@@ -185,6 +199,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+  },
+  footerRightCompact: {
+    gap: 8,
   },
   speedBtn: {
     paddingVertical: 6,

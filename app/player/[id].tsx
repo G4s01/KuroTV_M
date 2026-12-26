@@ -9,8 +9,10 @@ import {
   Animated,
   Platform,
   AppState,
+  BackHandler,
   DeviceEventEmitter,
   ActivityIndicator,
+  Keyboard,
 } from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -45,11 +47,17 @@ import { oledTheme, useTheme, getContrastTextColor } from '@/theme';
 import { AniSkipButton } from '@/components/AniSkipButton';
 import { PlayerSkeleton } from '@/components/skeleton';
 import { ServerBottomSheet } from '@/components/ServerBottomSheet';
+import { CommentsPanel } from '@/components/comments';
 import {
   PlayerHeader,
   PlayerFooter,
   PlayerEpisodesCarouselSheet,
   PlayerInfoSheet,
+  PlayerMiniPipOverlay,
+  computeCommentsPipSize,
+  computeCommentsPipBounds,
+  isTabletViewport,
+  type PipCorner,
   resolvePlayingChangeState,
   resolveStatusChangeState,
   syncPlayerSnapshot,
@@ -154,6 +162,15 @@ export default function VideoPlayerScreen() {
   const [isServerSheetVisible, setIsServerSheetVisible] = React.useState(false);
   const [isEpisodesSheetVisible, setIsEpisodesSheetVisible] = React.useState(false);
   const [isInfoSheetVisible, setIsInfoSheetVisible] = React.useState(false);
+  const [isCommentsPiPActive, setIsCommentsPiPActive] = React.useState(false);
+  const [isSystemPiPActive, setIsSystemPiPActive] = React.useState(false);
+  const [isDraggingCommentsPiP, setIsDraggingCommentsPiP] = React.useState(false);
+  const [commentsPipCorner, setCommentsPipCorner] = React.useState<PipCorner>('bottom-right');
+  const [commentsKeyboardHeight, setCommentsKeyboardHeight] = React.useState(0);
+  const isCommentsPiPRef = React.useRef(false);
+  isCommentsPiPRef.current = isCommentsPiPActive;
+  const orientationBeforeCommentsPiPRef = React.useRef<'landscape' | 'portrait' | null>(null);
+  const commentsPipPan = React.useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const [animeDetail, setAnimeDetail] = React.useState<AnimeDetail | null>(null);
   const [episodesList, setEpisodesList] = React.useState<Episode[]>([]);
 
@@ -1315,7 +1332,7 @@ export default function VideoPlayerScreen() {
     if (controlsTimeoutRef.current) {
       clearTimeout(controlsTimeoutRef.current);
     }
-    if (isScrubbingRef.current) {
+    if (isScrubbingRef.current || isCommentsPiPRef.current) {
       return;
     }
     controlsTimeoutRef.current = setTimeout(() => {
@@ -1405,9 +1422,141 @@ export default function VideoPlayerScreen() {
     resetControlsTimer();
   };
 
+  const handleOpenCommentsPiP = React.useCallback(() => {
+    Haptics.selectionAsync().catch(() => {});
+    if (controlsTimeoutRef.current) {
+      clearTimeout(controlsTimeoutRef.current);
+      controlsTimeoutRef.current = null;
+    }
+    clearPendingTapOpen();
+    clearActiveSkipFeedback();
+    setShowControls(false);
+
+    const { width: curW, height: curH } = Dimensions.get('window');
+    const tablet = isTabletViewport(curW, curH);
+    const prevOrient: 'landscape' | 'portrait' =
+      ownOrientationRef.current || (curW > curH ? 'landscape' : 'portrait');
+    orientationBeforeCommentsPiPRef.current = prevOrient;
+
+    setIsCommentsPiPActive(true);
+
+    // Smartphones auto-rotate to portrait for comfortable comment reading; tablets retain active orientation
+    if (!tablet && prevOrient === 'landscape') {
+      lastPlayerOrientation = 'portrait';
+      ownOrientationRef.current = 'portrait';
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+    }
+  }, [clearPendingTapOpen, clearActiveSkipFeedback]);
+
+  const handleCloseCommentsPiP = React.useCallback(() => {
+    Haptics.selectionAsync().catch(() => {});
+    Keyboard.dismiss();
+    setIsCommentsPiPActive(false);
+    setIsDraggingCommentsPiP(false);
+    setCommentsKeyboardHeight(0);
+    commentsPipPan.stopAnimation();
+    commentsPipPan.setValue({ x: 0, y: 0 });
+
+    const savedOrient = orientationBeforeCommentsPiPRef.current;
+    orientationBeforeCommentsPiPRef.current = null;
+    const { width: curW, height: curH } = Dimensions.get('window');
+    const tablet = isTabletViewport(curW, curH);
+
+    if (!tablet && savedOrient) {
+      lastPlayerOrientation = savedOrient;
+      ownOrientationRef.current = savedOrient;
+      ScreenOrientation.lockAsync(
+        savedOrient === 'portrait'
+          ? ScreenOrientation.OrientationLock.PORTRAIT_UP
+          : ScreenOrientation.OrientationLock.LANDSCAPE
+      ).catch(() => {});
+    }
+    enforcePlayerImmersiveBars();
+  }, [commentsPipPan, enforcePlayerImmersiveBars]);
+
+  // Track keyboard height while in-app comments PiP is active so mini-player stays unobstructed
+  React.useEffect(() => {
+    if (!isCommentsPiPActive) {
+      setCommentsKeyboardHeight(0);
+      return;
+    }
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setCommentsKeyboardHeight(e.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setCommentsKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [isCommentsPiPActive]);
+
+  // Intercept Android hardware back press when comments PiP is open to return to fullscreen video
+  useFocusEffect(
+    React.useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        if (isCommentsPiPRef.current) {
+          handleCloseCommentsPiP();
+          return true;
+        }
+        return false;
+      });
+      return () => sub.remove();
+    }, [handleCloseCommentsPiP])
+  );
+
   const currEpIndex = React.useMemo(() => {
     return episodesList.findIndex((e) => e.id === episodeId || e.number === episodeNumber);
   }, [episodesList, episodeId, episodeNumber]);
+
+  const commentsEpisodeObj = React.useMemo<Episode>(() => {
+    if (currEpIndex >= 0 && episodesList[currEpIndex]) {
+      return episodesList[currEpIndex];
+    }
+    return {
+      id: episodeId,
+      number: episodeNumber,
+      dataId: episodeDataId,
+    };
+  }, [currEpIndex, episodesList, episodeId, episodeNumber, episodeDataId]);
+
+  const isTabletNow = isTabletViewport(windowWidth, windowHeight);
+  const showCommentsPiPLayer = isCommentsPiPActive && !isSystemPiPActive;
+  const commentsPipSize = React.useMemo(
+    () =>
+      computeCommentsPipSize({
+        width: windowWidth,
+        height: windowHeight,
+        isTablet: isTabletNow,
+      }),
+    [windowWidth, windowHeight, isTabletNow]
+  );
+  const commentsPipBounds = React.useMemo(
+    () =>
+      computeCommentsPipBounds({
+        width: windowWidth,
+        height: windowHeight,
+        pipWidth: commentsPipSize.width,
+        pipHeight: commentsPipSize.height,
+        insets,
+        keyboardHeight: commentsKeyboardHeight,
+        margin: 12,
+        topSafeOffset: 58,
+      }),
+    [
+      windowWidth,
+      windowHeight,
+      commentsPipSize.width,
+      commentsPipSize.height,
+      insets,
+      commentsKeyboardHeight,
+    ]
+  );
+  const isMiniPipInBottomCorner =
+    commentsPipCorner === 'bottom-left' || commentsPipCorner === 'bottom-right';
 
   const prevEpisode = currEpIndex > 0 ? episodesList[currEpIndex - 1] : null;
   const nextEpisode =
@@ -1879,13 +2028,34 @@ export default function VideoPlayerScreen() {
         />
       )}
 
-      {/* Video Content & Interaction Area */}
-      <View style={styles.videoContainer}>
+      {/* Video Content & Interaction Area (kept at fixed tree index 0 to prevent VideoView remounts) */}
+      <View
+        key="kuro-video-container"
+        style={
+          showCommentsPiPLayer
+            ? [
+                styles.videoContainerPiP,
+                {
+                  width: commentsPipSize.width,
+                  height: commentsPipSize.height,
+                  borderColor: isDraggingCommentsPiP
+                    ? theme.colors.primary
+                    : theme.colors.border,
+                  transform: [
+                    { translateX: commentsPipPan.x },
+                    { translateY: commentsPipPan.y },
+                  ],
+                },
+              ]
+            : styles.videoContainer
+        }
+      >
         {videoUrl && !sourceError ? (
           <VideoView
             ref={videoViewRef}
             style={styles.video}
             player={player}
+            surfaceType="textureView"
             allowsPictureInPicture={true}
             startsPictureInPictureAutomatically={true}
             contentFit="contain"
@@ -1902,6 +2072,7 @@ export default function VideoPlayerScreen() {
                 pipStopTimerRef.current = null;
               }
               isInPiPRef.current = true;
+              setIsSystemPiPActive(true);
               wasPlayingInPiPRef.current = player.playing;
               player.showNowPlayingNotification = true;
               if (Platform.OS === 'android' && KuroDeviceControls) {
@@ -1910,6 +2081,7 @@ export default function VideoPlayerScreen() {
             }}
             onPictureInPictureStop={() => {
               isInPiPRef.current = false;
+              setIsSystemPiPActive(false);
               // Preserve playback status: if player was active in PiP, keep flag true so expanding
               // to fullscreen will resume playback smoothly without pausing
               wasPlayingInPiPRef.current = wasPlayingInPiPRef.current || player.playing;
@@ -2018,8 +2190,25 @@ export default function VideoPlayerScreen() {
           </View>
         )}
 
+        {/* In-App Floating Mini-Player PiP Overlay (active when comments panel is open) */}
+        {showCommentsPiPLayer && (
+          <PlayerMiniPipOverlay
+            episodeNumber={episodeNumber}
+            isPlaying={isPlaying}
+            isBuffering={isBufferingOrLoading}
+            primaryColor={theme.colors.primary}
+            bounds={commentsPipBounds}
+            keyboardHeight={commentsKeyboardHeight}
+            pan={commentsPipPan}
+            onTogglePlayPause={handlePlayPause}
+            onExpand={handleCloseCommentsPiP}
+            onDraggingChange={setIsDraggingCommentsPiP}
+            onCornerChange={setCommentsPipCorner}
+          />
+        )}
+
         {/* Integrated Loading / Buffering feedback indicator when OSD controls are hidden */}
-        {!showControls && isBufferingOrLoading && !sourceError && (
+        {!showCommentsPiPLayer && !showControls && isBufferingOrLoading && !sourceError && (
           <View style={styles.loadingOverlay} pointerEvents="box-none">
             <View
               pointerEvents="none"
@@ -2043,14 +2232,14 @@ export default function VideoPlayerScreen() {
         )}
 
         {/* Gesture detector touch surface over video (active only when controls are hidden and video is healthy) */}
-        {!showControls && !sourceError && !isLoadingSource && (
+        {!showCommentsPiPLayer && !showControls && !sourceError && !isLoadingSource && (
           <GestureDetector gesture={composedGestures}>
             <View style={StyleSheet.absoluteFill} />
           </GestureDetector>
         )}
 
         {/* Cumulative Double-Tap Skip Feedback (centered beside central play/pause symbol) */}
-        {cumulativeSkip && (
+        {!showCommentsPiPLayer && cumulativeSkip && (
           <Animated.View
             pointerEvents="none"
             style={[
@@ -2088,7 +2277,7 @@ export default function VideoPlayerScreen() {
         )}
 
         {/* HUD Volume / Brightness / Speed Indicator */}
-        {hudIndicator && (
+        {!showCommentsPiPLayer && hudIndicator && (
           <View pointerEvents="none" style={[styles.hudBox, { top: Math.max(24, insets.top + 8) }]}>
             <Ionicons
               name={
@@ -2112,7 +2301,7 @@ export default function VideoPlayerScreen() {
         )}
 
         {/* OSD Controls Overlay */}
-        {showControls && Boolean(videoUrl) && !sourceError && (
+        {!showCommentsPiPLayer && showControls && Boolean(videoUrl) && !sourceError && (
           <View style={styles.osdOverlay}>
             {/* Background tap handler to dismiss controls (or resolve double-tap seek within grace window) */}
             <Pressable
@@ -2240,6 +2429,7 @@ export default function VideoPlayerScreen() {
                   resetControlsTimer();
                   setIsEpisodesSheetVisible(true);
                 }}
+                onOpenComments={handleOpenCommentsPiP}
                 onScrubbingChange={handleScrubbingChange}
                 aniSkipResults={aniSkipResults}
                 isLocalSource={Boolean(videoUrl && (videoUrl.startsWith('file://') || videoUrl.startsWith('content://')))}
@@ -2250,53 +2440,90 @@ export default function VideoPlayerScreen() {
         )}
 
         {/* AniSkip Button (mutually exclusive: never shows 'SALTA' and 'PROSSIMO' together) */}
-        {primarySkipState ? (
-          <AniSkipButton
-            key={
-              primarySkipState.action === 'next'
-                ? `${primarySkipState.skip.skipId}-next`
-                : primarySkipState.skip.skipId
-            }
-            variant={primarySkipState.action === 'next' ? 'next' : 'skip'}
-            skipType={
-              primarySkipState.skip.skipType === 'ed' ||
-              primarySkipState.skip.skipType === 'mixed-ed'
-                ? 'outro'
-                : primarySkipState.skip.skipType === 'recap'
-                ? 'recap'
-                : 'intro'
-            }
-            durationSeconds={
-              typeof aniSkipSettingsRef.current?.buttonDuration === 'number'
-                ? aniSkipSettingsRef.current.buttonDuration
-                : 10
-            }
-            onSkip={handleAniSkip}
-            onTimeout={handlePrimarySkipTimeout}
-            player={player}
-            startTime={primarySkipState.skip.interval.startTime}
-            endTime={primarySkipState.skip.interval.endTime}
-            currentTime={currentTimeRef.current}
-          />
-        ) : separateNextState && (nextEpisode || nextEpisodeRef.current) ? (
-          <AniSkipButton
-            key={separateNextState.promptId}
-            variant="next"
-            skipType="outro"
-            durationSeconds={
-              typeof aniSkipSettingsRef.current?.buttonDuration === 'number'
-                ? aniSkipSettingsRef.current.buttonDuration
-                : 10
-            }
-            onSkip={handleSeparateNextSkip}
-            onTimeout={handleSeparateNextTimeout}
-            player={player}
-            startTime={separateNextState.startTime}
-            endTime={separateNextState.endTime}
-            currentTime={currentTimeRef.current}
-          />
-        ) : null}
+        {!showCommentsPiPLayer && (
+          <>
+            {primarySkipState ? (
+              <AniSkipButton
+                key={
+                  primarySkipState.action === 'next'
+                    ? `${primarySkipState.skip.skipId}-next`
+                    : primarySkipState.skip.skipId
+                }
+                variant={primarySkipState.action === 'next' ? 'next' : 'skip'}
+                skipType={
+                  primarySkipState.skip.skipType === 'ed' ||
+                  primarySkipState.skip.skipType === 'mixed-ed'
+                    ? 'outro'
+                    : primarySkipState.skip.skipType === 'recap'
+                    ? 'recap'
+                    : 'intro'
+                }
+                durationSeconds={
+                  typeof aniSkipSettingsRef.current?.buttonDuration === 'number'
+                    ? aniSkipSettingsRef.current.buttonDuration
+                    : 10
+                }
+                onSkip={handleAniSkip}
+                onTimeout={handlePrimarySkipTimeout}
+                player={player}
+                startTime={primarySkipState.skip.interval.startTime}
+                endTime={primarySkipState.skip.interval.endTime}
+                currentTime={currentTimeRef.current}
+              />
+            ) : separateNextState && (nextEpisode || nextEpisodeRef.current) ? (
+              <AniSkipButton
+                key={separateNextState.promptId}
+                variant="next"
+                skipType="outro"
+                durationSeconds={
+                  typeof aniSkipSettingsRef.current?.buttonDuration === 'number'
+                    ? aniSkipSettingsRef.current.buttonDuration
+                    : 10
+                }
+                onSkip={handleSeparateNextSkip}
+                onTimeout={handleSeparateNextTimeout}
+                player={player}
+                startTime={separateNextState.startTime}
+                endTime={separateNextState.endTime}
+                currentTime={currentTimeRef.current}
+              />
+            ) : null}
+          </>
+        )}
       </View>
+
+      {/* Full-Screen In-App Comments Layer (sits below floating videoContainerPiP via zIndex/elevation) */}
+      {showCommentsPiPLayer && (
+        <View
+          key="kuro-comments-pip-layer"
+          style={[
+            styles.commentsPiPLayer,
+            { backgroundColor: theme.colors.background },
+          ]}
+        >
+          <CommentsPanel
+            isActive={showCommentsPiPLayer}
+            onClose={handleCloseCommentsPiP}
+            animeId={animeId}
+            animeTitle={animeDetail?.title || animeTitle}
+            animeCommentInfo={animeDetail?.commentInfo}
+            initialScope="episode"
+            episode={commentsEpisodeObj}
+            topPadding={Math.max(8, insets.top)}
+            bottomPadding={
+              commentsKeyboardHeight > 0
+                ? commentsKeyboardHeight + 8
+                : Math.max(12, insets.bottom)
+            }
+            horizontalPadding={Math.max(insets.left, insets.right)}
+            extraListBottomPadding={
+              isMiniPipInBottomCorner && commentsKeyboardHeight === 0
+                ? commentsPipSize.height + 20
+                : 0
+            }
+          />
+        </View>
+      )}
 
       {/* Playback Options & Speed Sheet (server selection enabled if multiple providers exist) */}
       <ServerBottomSheet

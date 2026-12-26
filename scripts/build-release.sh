@@ -1018,7 +1018,7 @@ export function formatChangelog(entry: ChangelogEntry): string {
     # Prune vecchie versioni
     if [ -f "${SCRIPTS_DIR}/clean-r2-old-versions.mjs" ]; then
       log "Pulizia vecchie versioni su R2..."
-      node "${SCRIPTS_DIR}/clean-r2-old-versions.mjs" --yes || true
+      node "${SCRIPTS_DIR}/clean-r2-old-versions.mjs" --yes "${R2_PRIVATE_BUCKET_NAME}" || true
     fi
   else
     log "Upload R2 ignorato."
