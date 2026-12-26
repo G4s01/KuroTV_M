@@ -167,6 +167,10 @@ export default function VideoPlayerScreen() {
   const [isDraggingCommentsPiP, setIsDraggingCommentsPiP] = React.useState(false);
   const [commentsPipCorner, setCommentsPipCorner] = React.useState<PipCorner>('bottom-right');
   const [commentsKeyboardHeight, setCommentsKeyboardHeight] = React.useState(0);
+  const [rootContainerSize, setRootContainerSize] = React.useState<{
+    width: number;
+    height: number;
+  } | null>(null);
   const isCommentsPiPRef = React.useRef(false);
   isCommentsPiPRef.current = isCommentsPiPActive;
   const orientationBeforeCommentsPiPRef = React.useRef<'landscape' | 'portrait' | null>(null);
@@ -1523,22 +1527,24 @@ export default function VideoPlayerScreen() {
     };
   }, [currEpIndex, episodesList, episodeId, episodeNumber, episodeDataId]);
 
-  const isTabletNow = isTabletViewport(windowWidth, windowHeight);
+  const effectivePipContainerW = rootContainerSize?.width || windowWidth;
+  const effectivePipContainerH = rootContainerSize?.height || windowHeight;
+  const isTabletNow = isTabletViewport(effectivePipContainerW, effectivePipContainerH);
   const showCommentsPiPLayer = isCommentsPiPActive && !isSystemPiPActive;
   const commentsPipSize = React.useMemo(
     () =>
       computeCommentsPipSize({
-        width: windowWidth,
-        height: windowHeight,
+        width: effectivePipContainerW,
+        height: effectivePipContainerH,
         isTablet: isTabletNow,
       }),
-    [windowWidth, windowHeight, isTabletNow]
+    [effectivePipContainerW, effectivePipContainerH, isTabletNow]
   );
   const commentsPipBounds = React.useMemo(
     () =>
       computeCommentsPipBounds({
-        width: windowWidth,
-        height: windowHeight,
+        width: effectivePipContainerW,
+        height: effectivePipContainerH,
         pipWidth: commentsPipSize.width,
         pipHeight: commentsPipSize.height,
         insets,
@@ -1547,8 +1553,8 @@ export default function VideoPlayerScreen() {
         topSafeOffset: 58,
       }),
     [
-      windowWidth,
-      windowHeight,
+      effectivePipContainerW,
+      effectivePipContainerH,
       commentsPipSize.width,
       commentsPipSize.height,
       insets,
@@ -2011,7 +2017,19 @@ export default function VideoPlayerScreen() {
   }, [downloadStatus, animeId, episodeNumber, animeTitle, thumbnail, episodeId, episodeDataId]);
 
   return (
-    <View style={styles.root}>
+    <View
+      style={styles.root}
+      onLayout={(e) => {
+        const { width: w, height: h } = e.nativeEvent.layout;
+        if (w > 0 && h > 0) {
+          setRootContainerSize((prev) =>
+            prev && Math.abs(prev.width - w) < 1 && Math.abs(prev.height - h) < 1
+              ? prev
+              : { width: w, height: h }
+          );
+        }
+      }}
+    >
       <StatusBar hidden={true} />
       {Platform.OS === 'android' && (
         <NavigationBar.NavigationBar hidden={true} style="light" />
@@ -2028,8 +2046,8 @@ export default function VideoPlayerScreen() {
         />
       )}
 
-      {/* Video Content & Interaction Area (kept at fixed tree index 0 to prevent VideoView remounts) */}
-      <View
+      {/* Video Content & Interaction Area (kept as Animated.View at fixed tree index 0 to prevent VideoView remounts) */}
+      <Animated.View
         key="kuro-video-container"
         style={
           showCommentsPiPLayer
@@ -2490,7 +2508,7 @@ export default function VideoPlayerScreen() {
             ) : null}
           </>
         )}
-      </View>
+      </Animated.View>
 
       {/* Full-Screen In-App Comments Layer (sits below floating videoContainerPiP via zIndex/elevation) */}
       {showCommentsPiPLayer && (

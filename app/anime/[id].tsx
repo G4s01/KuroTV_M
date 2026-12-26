@@ -23,6 +23,7 @@ import { AnimeDetailScreenSkeleton } from '@/components/skeleton';
 import { ServerBottomSheet } from '@/components/ServerBottomSheet';
 import { BatchBottomSheet, type EpisodeBatch } from '@/components/BatchBottomSheet';
 import { CommentsModal } from '@/components/comments';
+import { ConfirmModal } from '@/components/ConfirmModal';
 import { DownloadService, type DownloadStatus } from '@/services/downloads';
 import { MalStatusPill } from '@/components/mal';
 import {
@@ -73,6 +74,7 @@ export default function AnimeDetailScreen() {
   const [isServerSheetVisible, setIsServerSheetVisible] = React.useState(false);
   const [isBatchSheetVisible, setIsBatchSheetVisible] = React.useState(false);
   const [isDownloadSheetVisible, setIsDownloadSheetVisible] = React.useState(false);
+  const [pendingDownloadEpisode, setPendingDownloadEpisode] = React.useState<Episode | null>(null);
   const [commentsState, setCommentsState] = React.useState<{
     open: boolean;
     scope: CommentScope;
@@ -85,6 +87,7 @@ export default function AnimeDetailScreen() {
   React.useEffect(() => {
     setActiveBatchId('batch-0');
     setCommentsState({ open: false, scope: 'anime', episode: null });
+    setPendingDownloadEpisode(null);
   }, [animeId]);
 
   React.useEffect(() => {
@@ -400,6 +403,10 @@ export default function AnimeDetailScreen() {
       if (currentStatus === 'downloading' || currentStatus === 'queued' || currentStatus === 'paused') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
         DownloadService.cancelDownload(`${animeId}-ep-${ep.number}`);
+        return;
+      }
+      if (DownloadService.getSettings().confirmSingleEpisodeDownload) {
+        setPendingDownloadEpisode(ep);
         return;
       }
       DownloadService.startDownload(
@@ -760,6 +767,33 @@ export default function AnimeDetailScreen() {
         onDownloadAll={handleDownloadAll}
         onDownloadBatches={handleDownloadBatches}
         onDownloadRange={handleDownloadRange}
+      />
+
+      {/* Optional Single Episode Download Confirmation Modal */}
+      <ConfirmModal
+        visible={pendingDownloadEpisode !== null}
+        title="CONFERMA DOWNLOAD"
+        message={
+          pendingDownloadEpisode
+            ? `VUOI SCARICARE L'EPISODIO ${pendingDownloadEpisode.number}${anime?.title ? ` DI ${anime.title.toUpperCase()}` : ''}?`
+            : ''
+        }
+        icon="cloud-download-outline"
+        iconColor={theme.colors.primary}
+        confirmText="SCARICA"
+        confirmColor={theme.colors.primary}
+        cancelText="ANNULLA"
+        onConfirm={() => {
+          const epToDownload = pendingDownloadEpisode;
+          setPendingDownloadEpisode(null);
+          if (epToDownload) {
+            DownloadService.startDownload(
+              { id: animeId, title: anime?.title || 'Anime', thumbnail: anime?.thumbnail || anime?.image },
+              epToDownload
+            );
+          }
+        }}
+        onCancel={() => setPendingDownloadEpisode(null)}
       />
 
       {/* Comments Modal (Series & Episode Read-Only) */}

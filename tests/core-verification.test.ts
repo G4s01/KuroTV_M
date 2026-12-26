@@ -2612,8 +2612,13 @@ assert.strictEqual(sanitizeFileName('Attack on Titan: Final Season!'), 'Attack_o
 // 3. Test DownloadSettings e persistenza
 assert.strictEqual(typeof DEFAULT_DOWNLOAD_SETTINGS.wifiOnly, 'boolean');
 assert.strictEqual(DEFAULT_DOWNLOAD_SETTINGS.wifiOnly, true);
+assert.strictEqual(DEFAULT_DOWNLOAD_SETTINGS.confirmSingleEpisodeDownload, false);
 DownloadService.setWifiOnly(true);
 assert.strictEqual(DownloadService.getSettings().wifiOnly, true);
+DownloadService.setConfirmSingleEpisodeDownload(true);
+assert.strictEqual(DownloadService.getSettings().confirmSingleEpisodeDownload, true);
+DownloadService.setConfirmSingleEpisodeDownload(false);
+assert.strictEqual(DownloadService.getSettings().confirmSingleEpisodeDownload, false);
 DownloadService.setCustomDirectoryUri(null);
 assert.strictEqual(DownloadService.getSettings().customDirectoryUri, null);
 
@@ -2741,7 +2746,12 @@ assert(animeDetailSource.includes('onDownloadRange={handleDownloadRange}'), 'Sch
 assert(animeDetailSource.includes('setIsDownloadSheetVisible(true)'), 'Intestazione scheda anime deve aprire DownloadOptionsSheet accanto a Preferiti e Condivisione');
 assert(animeDetailSource.includes('prev.get(item.episodeNumber) === item.status'), 'Scheda anime deve ignorare i tick di progresso quando lo stato episodio non cambia per evitare re-render continui');
 assert(animeDetailSource.includes('ListHeaderComponent={portraitHeaderElement}'), 'Scheda anime deve passare ListHeaderComponent come elemento memoizzato per evitare refresh continuo immagini durante il download');
-assert(!animeDetailSource.includes('ConfirmModal'), 'Scheda anime non deve mostrare doppia conferma ConfirmModal dopo DownloadOptionsSheet');
+assert(animeDetailSource.includes('DownloadService.getSettings().confirmSingleEpisodeDownload'), 'Scheda anime deve rispettare il toggle confirmSingleEpisodeDownload per il download singolo episodio');
+assert(animeDetailSource.includes('visible={pendingDownloadEpisode !== null}'), 'Scheda anime deve mostrare ConfirmModal solo per la conferma opzionale del singolo episodio, mai dopo DownloadOptionsSheet');
+const downloadSettingsCardSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/settings/DownloadSettingsCard.tsx'), 'utf-8');
+assert(downloadSettingsCardSource.includes('onToggleConfirmSingleEpisodeDownload') && downloadSettingsCardSource.includes('CONFERMA DOWNLOAD'), 'DownloadSettingsCard deve esporre lo switch CONFERMA DOWNLOAD');
+const downloadsSettingsScreenSource = fs.readFileSync(path.resolve(process.cwd(), 'app/settings/downloads.tsx'), 'utf-8');
+assert(downloadsSettingsScreenSource.includes('setConfirmSingleEpisodeDownload'), 'Impostazioni > Download deve collegare setConfirmSingleEpisodeDownload');
 
 const animeHeaderBackdropSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/anime/AnimeHeaderBackdrop.tsx'), 'utf-8');
 assert(animeHeaderBackdropSource.includes('posterSource') && animeHeaderBackdropSource.includes('memory-disk'), 'AnimeHeaderBackdrop deve memoizzare posterSource con cache memory-disk per zero flickering');

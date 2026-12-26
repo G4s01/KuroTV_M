@@ -23,6 +23,7 @@ export interface DownloadItem {
 export interface DownloadSettings {
   customDirectoryUri: string | null; // null = use FileSystem.documentDirectory + 'downloads/'
   wifiOnly: boolean;                 // default true
+  confirmSingleEpisodeDownload: boolean; // default false
 }
 
 export interface DownloadedAnimeGroup {

@@ -378,9 +378,15 @@ async function run() {
 
     const playerSrc = fs.readFileSync(path.join(rootDir, 'app/player/[id].tsx'), 'utf-8');
     assert.equal(playerSrc.includes('surfaceType="textureView"'), true);
-    assert.equal(playerSrc.includes('key="kuro-video-container"'), true);
+    assert.equal(playerSrc.includes('<Animated.View\n        key="kuro-video-container"'), true);
     assert.equal(playerSrc.includes('if (!tablet && prevOrient === \'landscape\')'), true);
     assert.equal(playerSrc.includes('BackHandler.addEventListener'), true);
+
+    const pipOverlaySrc = fs.readFileSync(
+      path.join(rootDir, 'src/components/player/PlayerMiniPipOverlay.tsx'),
+      'utf-8'
+    );
+    assert.equal(pipOverlaySrc.includes('onMoveShouldSetPanResponderCapture'), true);
   });
 
   console.log(`\nPassed ${passed} comment & PiP checks.\n`);

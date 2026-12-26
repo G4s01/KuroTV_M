@@ -22,6 +22,7 @@ const STORAGE_KEY_SETTINGS = 'kuro_download_settings';
 export const DEFAULT_DOWNLOAD_SETTINGS: DownloadSettings = {
   customDirectoryUri: null,
   wifiOnly: true,
+  confirmSingleEpisodeDownload: false,
 };
 
 export function formatBytes(bytes: number): string {
@@ -70,7 +71,11 @@ class DownloadManager {
   private loadSettings(): void {
     const saved = AppStorage.getObject<DownloadSettings>(STORAGE_KEY_SETTINGS);
     if (saved) {
-      this.settings = { ...DEFAULT_DOWNLOAD_SETTINGS, ...saved };
+      this.settings = {
+        ...DEFAULT_DOWNLOAD_SETTINGS,
+        ...saved,
+        confirmSingleEpisodeDownload: Boolean(saved.confirmSingleEpisodeDownload),
+      };
     }
   }
 
@@ -167,6 +172,11 @@ class DownloadManager {
     if (!wifiOnly) {
       this.processQueue().catch(() => {});
     }
+  }
+
+  public setConfirmSingleEpisodeDownload(enabled: boolean): void {
+    this.settings.confirmSingleEpisodeDownload = enabled;
+    this.saveSettings();
   }
 
   public setCustomDirectoryUri(uri: string | null): void {

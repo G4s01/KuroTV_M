@@ -20,6 +20,7 @@ export const playerStyles = StyleSheet.create({
     alignItems: 'center',
   },
   videoContainerPiP: {
+    flex: 0,
     position: 'absolute',
     top: 0,
     left: 0,

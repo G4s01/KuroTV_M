@@ -81,8 +81,11 @@ export const PlayerMiniPipOverlay = React.memo<PlayerMiniPipOverlayProps>(
       };
     }, []);
 
-    // Keep mini-player docked within safe bounds on rotation, resize, or keyboard toggle
-    React.useEffect(() => {
+    const useSyncLayoutEffect =
+      typeof window !== 'undefined' ? React.useLayoutEffect : React.useEffect;
+
+    // Keep mini-player docked within safe bounds on open, rotation, resize, or keyboard toggle
+    useSyncLayoutEffect(() => {
       const effectiveCorner = resolvePipCornerForKeyboard(
         preferredCornerRef.current,
         keyboardHeight
@@ -117,6 +120,9 @@ export const PlayerMiniPipOverlay = React.memo<PlayerMiniPipOverlayProps>(
         PanResponder.create({
           onStartShouldSetPanResponder: () => false,
           onMoveShouldSetPanResponder: (_, gesture) =>
+            Math.abs(gesture.dx) > 6 || Math.abs(gesture.dy) > 6,
+          // Capture drag before inner Pressable consumes touch sequence
+          onMoveShouldSetPanResponderCapture: (_, gesture) =>
             Math.abs(gesture.dx) > 6 || Math.abs(gesture.dy) > 6,
           onPanResponderTerminationRequest: () => false,
           onPanResponderGrant: () => {

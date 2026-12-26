@@ -76,6 +76,10 @@ export default function DownloadsSettingsScreen() {
     DownloadService.setWifiOnly(enabled);
   };
 
+  const handleToggleConfirmSingleEpisodeDownload = (enabled: boolean) => {
+    DownloadService.setConfirmSingleEpisodeDownload(enabled);
+  };
+
   return (
     <View style={[styles.root, { paddingTop: insets.top, backgroundColor: theme.colors.background }]}>
       <SettingsHeader
@@ -97,6 +101,7 @@ export default function DownloadsSettingsScreen() {
           onChangeDirectory={handleChangeDownloadDirectory}
           onResetDirectory={handleResetDownloadDirectory}
           onToggleWifiOnly={handleToggleWifiOnly}
+          onToggleConfirmSingleEpisodeDownload={handleToggleConfirmSingleEpisodeDownload}
           onClearAllDownloads={() => setIsClearAllDownloadsConfirmOpen(true)}
           onOpenDownloadsScreen={() => router.push('/downloads' as any)}
         />

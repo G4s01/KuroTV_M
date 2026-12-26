@@ -11,6 +11,7 @@ export interface DownloadSettingsCardProps {
   onChangeDirectory: () => void;
   onResetDirectory: () => void;
   onToggleWifiOnly: (enabled: boolean) => void;
+  onToggleConfirmSingleEpisodeDownload: (enabled: boolean) => void;
   onClearAllDownloads: () => void;
   onOpenDownloadsScreen: () => void;
 }
@@ -21,6 +22,7 @@ export function DownloadSettingsCard({
   onChangeDirectory,
   onResetDirectory,
   onToggleWifiOnly,
+  onToggleConfirmSingleEpisodeDownload,
   onClearAllDownloads,
   onOpenDownloadsScreen,
 }: DownloadSettingsCardProps) {
@@ -220,6 +222,83 @@ export function DownloadSettingsCard({
               ]}
             >
               {settings.wifiOnly ? 'ON' : 'OFF'}
+            </Text>
+          </View>
+        </Pressable>
+      </View>
+
+      {/* Conferma Download Singolo Episodio */}
+      <View style={cardStyles.subSection}>
+        <Text style={[cardStyles.subTitle, { color: theme.colors.textSecondary }]}>
+          CONFERMA
+        </Text>
+
+        <Pressable
+          style={[
+            cardStyles.toggleRow,
+            {
+              backgroundColor: theme.colors.card,
+              borderColor: settings.confirmSingleEpisodeDownload
+                ? theme.colors.primary
+                : theme.colors.border,
+            },
+          ]}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            onToggleConfirmSingleEpisodeDownload(!settings.confirmSingleEpisodeDownload);
+          }}
+          accessibilityRole="switch"
+          accessibilityLabel="CONFERMA DOWNLOAD SINGOLO EPISODIO"
+          accessibilityState={{ checked: settings.confirmSingleEpisodeDownload }}
+        >
+          <View style={cardStyles.toggleLeft}>
+            <Ionicons
+              name={
+                settings.confirmSingleEpisodeDownload
+                  ? 'shield-checkmark-outline'
+                  : 'shield-outline'
+              }
+              size={20}
+              color={
+                settings.confirmSingleEpisodeDownload
+                  ? theme.colors.primary
+                  : theme.colors.textMuted
+              }
+            />
+            <View style={cardStyles.toggleTextWrapper}>
+              <Text style={[cardStyles.toggleTitle, { color: theme.colors.text }]}>
+                CONFERMA DOWNLOAD
+              </Text>
+              <Text style={[cardStyles.toggleSubtitle, { color: theme.colors.textSecondary }]}>
+                CHIEDI PRIMA DI SCARICARE UN EPISODIO
+              </Text>
+            </View>
+          </View>
+
+          <View
+            style={[
+              cardStyles.switchPill,
+              {
+                backgroundColor: settings.confirmSingleEpisodeDownload
+                  ? theme.colors.primary
+                  : theme.colors.surface,
+                borderColor: settings.confirmSingleEpisodeDownload
+                  ? theme.colors.primary
+                  : theme.colors.border,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                cardStyles.switchText,
+                {
+                  color: settings.confirmSingleEpisodeDownload
+                    ? getContrastTextColor(theme.colors.primary)
+                    : theme.colors.textMuted,
+                },
+              ]}
+            >
+              {settings.confirmSingleEpisodeDownload ? 'ON' : 'OFF'}
             </Text>
           </View>
         </Pressable>
