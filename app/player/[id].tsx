@@ -55,6 +55,7 @@ import {
   PlayerInfoSheet,
   PlayerMiniPipOverlay,
   computeCommentsPipSize,
+  computeCommentsPipWidthLimits,
   computeCommentsPipBounds,
   isTabletViewport,
   type PipCorner,
@@ -166,6 +167,7 @@ export default function VideoPlayerScreen() {
   const [isSystemPiPActive, setIsSystemPiPActive] = React.useState(false);
   const [isDraggingCommentsPiP, setIsDraggingCommentsPiP] = React.useState(false);
   const [commentsPipCorner, setCommentsPipCorner] = React.useState<PipCorner>('bottom-right');
+  const [commentsPipScale, setCommentsPipScale] = React.useState(1);
   const [commentsKeyboardHeight, setCommentsKeyboardHeight] = React.useState(0);
   const [rootContainerSize, setRootContainerSize] = React.useState<{
     width: number;
@@ -175,6 +177,7 @@ export default function VideoPlayerScreen() {
   isCommentsPiPRef.current = isCommentsPiPActive;
   const orientationBeforeCommentsPiPRef = React.useRef<'landscape' | 'portrait' | null>(null);
   const commentsPipPan = React.useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const commentsPipScaleAnim = React.useRef(new Animated.Value(1)).current;
   const [animeDetail, setAnimeDetail] = React.useState<AnimeDetail | null>(null);
   const [episodesList, setEpisodesList] = React.useState<Episode[]>([]);
 
@@ -1458,6 +1461,8 @@ export default function VideoPlayerScreen() {
     setIsCommentsPiPActive(false);
     setIsDraggingCommentsPiP(false);
     setCommentsKeyboardHeight(0);
+    commentsPipScaleAnim.stopAnimation();
+    commentsPipScaleAnim.setValue(1);
     commentsPipPan.stopAnimation();
     commentsPipPan.setValue({ x: 0, y: 0 });
 
@@ -1476,7 +1481,7 @@ export default function VideoPlayerScreen() {
       ).catch(() => {});
     }
     enforcePlayerImmersiveBars();
-  }, [commentsPipPan, enforcePlayerImmersiveBars]);
+  }, [commentsPipPan, commentsPipScaleAnim, enforcePlayerImmersiveBars]);
 
   // Track keyboard height while in-app comments PiP is active so mini-player stays unobstructed
   React.useEffect(() => {
@@ -1531,14 +1536,24 @@ export default function VideoPlayerScreen() {
   const effectivePipContainerH = rootContainerSize?.height || windowHeight;
   const isTabletNow = isTabletViewport(effectivePipContainerW, effectivePipContainerH);
   const showCommentsPiPLayer = isCommentsPiPActive && !isSystemPiPActive;
+  const commentsPipWidthLimits = React.useMemo(
+    () =>
+      computeCommentsPipWidthLimits({
+        width: effectivePipContainerW,
+        height: effectivePipContainerH,
+        isTablet: isTabletNow,
+      }),
+    [effectivePipContainerW, effectivePipContainerH, isTabletNow]
+  );
   const commentsPipSize = React.useMemo(
     () =>
       computeCommentsPipSize({
         width: effectivePipContainerW,
         height: effectivePipContainerH,
         isTablet: isTabletNow,
+        scale: commentsPipScale,
       }),
-    [effectivePipContainerW, effectivePipContainerH, isTabletNow]
+    [effectivePipContainerW, effectivePipContainerH, isTabletNow, commentsPipScale]
   );
   const commentsPipBounds = React.useMemo(
     () =>
@@ -2062,6 +2077,7 @@ export default function VideoPlayerScreen() {
                   transform: [
                     { translateX: commentsPipPan.x },
                     { translateY: commentsPipPan.y },
+                    { scale: commentsPipScaleAnim },
                   ],
                 },
               ]
@@ -2215,9 +2231,17 @@ export default function VideoPlayerScreen() {
             isPlaying={isPlaying}
             isBuffering={isBufferingOrLoading}
             primaryColor={theme.colors.primary}
+            pipSize={commentsPipSize}
+            widthLimits={commentsPipWidthLimits}
+            containerWidth={effectivePipContainerW}
+            containerHeight={effectivePipContainerH}
+            insets={insets}
+            topSafeOffset={58}
             bounds={commentsPipBounds}
             keyboardHeight={commentsKeyboardHeight}
             pan={commentsPipPan}
+            scaleAnim={commentsPipScaleAnim}
+            onCommitScale={setCommentsPipScale}
             onTogglePlayPause={handlePlayPause}
             onExpand={handleCloseCommentsPiP}
             onDraggingChange={setIsDraggingCommentsPiP}

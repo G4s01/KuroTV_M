@@ -24,7 +24,10 @@ import {
   clampPipPosition,
   computeCommentsPipBounds,
   computeCommentsPipSize,
+  computeCommentsPipWidthLimits,
   computeNearestPipCorner,
+  computePinchPipScale,
+  computeScaledPipTranslate,
   getPipCornerPosition,
   isTabletViewport,
   resolvePipCornerForKeyboard,
@@ -358,6 +361,42 @@ async function run() {
     assert.equal(resolvePipCornerForKeyboard('bottom-right', 0), 'bottom-right');
   });
 
+  await test('comments-pip pinch-to-resize clamps limits cleanly and keeps visual box inside bounds', () => {
+    const limits = computeCommentsPipWidthLimits({ width: 390, height: 844, isTablet: false });
+    assert.equal(limits.defaultWidth, 172);
+    assert.equal(limits.minWidth, 132);
+    assert.equal(limits.maxWidth, 366);
+
+    const grown = computeCommentsPipSize({ width: 390, height: 844, isTablet: false, scale: 1.5 });
+    assert.equal(grown.width, 258);
+    assert.equal(grown.height, 145);
+
+    const tooBig = computePinchPipScale({ startWidth: 172, pinchRatio: 5, limits });
+    assert.equal(tooBig.hitLimit, true);
+    assert.equal(tooBig.committedScaleFactor, limits.maxWidth / limits.defaultWidth);
+
+    const tooSmall = computePinchPipScale({ startWidth: 172, pinchRatio: 0.2, limits });
+    assert.equal(tooSmall.hitLimit, true);
+    assert.equal(tooSmall.committedScaleFactor, limits.minWidth / limits.defaultWidth);
+
+    const translate = computeScaledPipTranslate({
+      startCenterX: 390 - 12 - 86,
+      startCenterY: 844 - 36 - 48.5,
+      baseWidth: 172,
+      baseHeight: 97,
+      visualScale: 2,
+      containerWidth: 390,
+      containerHeight: 844,
+      insets: { top: 44, bottom: 24, left: 0, right: 0 },
+      margin: 12,
+      topSafeOffset: 58,
+    });
+    const visualRight = translate.x - (172 * 2 - 172) / 2 + 172 * 2;
+    assert.equal(visualRight <= 390 - 12 + 0.01, true);
+    const visualBottom = translate.y - (97 * 2 - 97) / 2 + 97 * 2;
+    assert.equal(visualBottom <= 844 - 36 + 0.01, true);
+  });
+
   await test('AGENTS.md guardrails: FlashList v2, uncontrolled search input, stable VideoView key & textureView, orientation policy', () => {
     const toolbarSrc = fs.readFileSync(
       path.join(rootDir, 'src/components/comments/CommentsToolbar.tsx'),
@@ -387,6 +426,8 @@ async function run() {
       'utf-8'
     );
     assert.equal(pipOverlaySrc.includes('onMoveShouldSetPanResponderCapture'), true);
+    assert.equal(pipOverlaySrc.includes('onStartShouldSetPanResponderCapture'), true);
+    assert.equal(pipOverlaySrc.includes('computePinchPipScale'), true);
   });
 
   console.log(`\nPassed ${passed} comment & PiP checks.\n`);
