@@ -41,6 +41,7 @@ import {
   type DeviceItem,
   type UpdateDeviceRequest,
   type RevokeWebSessionsRequest,
+  type SearchHistoryItem,
   type WatchProgressItem,
   type WatchHistoryItem,
 } from './types';
@@ -151,6 +152,18 @@ export function sanitizePushPayload(
   includeMalAuth = AppStorage.getSyncServerSupportsMalAuth()
 ): DeltaPushRequest {
   return sanitizePushPayloadPure(payload, includeMalAuth);
+}
+
+function buildSearchHistoryAckSnapshot(
+  pendingMutations: Record<string, any>
+): SearchHistoryItem[] | null {
+  if (!Array.isArray(pendingMutations.searchHistory)) return null;
+  return pendingMutations.searchHistory
+    .filter((s: any) => s && typeof s.query === 'string' && s.query.trim().length > 0)
+    .map((s: any) => ({
+      query: s.query.trim(),
+      timestamp: typeof s.timestamp === 'number' && Number.isFinite(s.timestamp) ? s.timestamp : 0,
+    }));
 }
 
 function hasDeltaPushContent(payload: DeltaPushRequest): boolean {
@@ -1561,6 +1574,7 @@ class SyncManagerClass {
       const prevPendingMutations = AppStorage.getPendingSyncMutations();
       if (prevPendingDeletions.length > 0 || Object.keys(prevPendingMutations).length > 0) {
         const prevSupportsMalAuth = AppStorage.getSyncServerSupportsMalAuth();
+        const searchHistoryAckSnapshot = buildSearchHistoryAckSnapshot(prevPendingMutations);
         const preSwitchPayload = sanitizePushPayload(
           {
             ...prevPendingMutations,
@@ -1569,7 +1583,7 @@ class SyncManagerClass {
           prevSupportsMalAuth
         );
         if (
-          Array.isArray(prevPendingMutations.searchHistory) ||
+          searchHistoryAckSnapshot !== null ||
           prevPendingDeletions.some((d) => d.type === 'search_history')
         ) {
           preSwitchPayload.searchHistory = AppStorage.getSearchHistory();
@@ -1580,7 +1594,13 @@ class SyncManagerClass {
             return false;
           }
           AppStorage.removePendingSyncDeletions(preSwitchPayload.deletions || []);
-          AppStorage.removePendingSyncMutations(preSwitchPayload);
+          AppStorage.removePendingSyncMutations(
+            searchHistoryAckSnapshot !== null
+              ? { ...preSwitchPayload, searchHistory: searchHistoryAckSnapshot }
+              : preSwitchPayload
+          );
+        } else if (searchHistoryAckSnapshot !== null) {
+          AppStorage.removePendingSyncMutations({ searchHistory: searchHistoryAckSnapshot });
         }
       }
 
@@ -2448,6 +2468,7 @@ class SyncManagerClass {
         pendingDeletions.length > 0 || Object.keys(pendingMutations).length > 0;
 
       // If initial bootstrap (since === 0), also push current local data to populate the profile
+      const searchHistoryAckSnapshot = buildSearchHistoryAckSnapshot(pendingMutations);
       let pushPayload: DeltaPushRequest;
       if (since === 0) {
         const shouldBootstrapPushMalAuth = Boolean(
@@ -2472,7 +2493,7 @@ class SyncManagerClass {
         );
       } else if (hasPending) {
         const hasSearchChanges =
-          Array.isArray(pendingMutations.searchHistory) ||
+          searchHistoryAckSnapshot !== null ||
           pendingDeletions.some((d) => d.type === 'search_history');
 
         pushPayload = sanitizePushPayload(
@@ -2507,7 +2528,13 @@ class SyncManagerClass {
           newServerTime = pushRes.serverTime;
         }
         AppStorage.removePendingSyncDeletions(pushPayload.deletions || []);
-        AppStorage.removePendingSyncMutations(pushPayload);
+        AppStorage.removePendingSyncMutations(
+          searchHistoryAckSnapshot !== null
+            ? { ...pushPayload, searchHistory: searchHistoryAckSnapshot }
+            : pushPayload
+        );
+      } else if (searchHistoryAckSnapshot !== null) {
+        AppStorage.removePendingSyncMutations({ searchHistory: searchHistoryAckSnapshot });
       }
 
       if (this.syncGeneration !== myGen) {
@@ -2922,8 +2949,9 @@ class SyncManagerClass {
       this.isSyncing = true;
       this.notify();
 
+      const searchHistoryAckSnapshot = buildSearchHistoryAckSnapshot(pendingMutations);
       const hasSearchChanges =
-        Array.isArray(pendingMutations.searchHistory) ||
+        searchHistoryAckSnapshot !== null ||
         pendingDeletions.some((d) => d.type === 'search_history');
 
       const serverSupportsMalAuth = AppStorage.getSyncServerSupportsMalAuth();
@@ -2942,6 +2970,9 @@ class SyncManagerClass {
       const hasSanitizedContent = hasDeltaPushContent(pushPayload);
 
       if (!force && !hasSanitizedContent) {
+        if (searchHistoryAckSnapshot !== null) {
+          AppStorage.removePendingSyncMutations({ searchHistory: searchHistoryAckSnapshot });
+        }
         return { ok: true };
       }
 
@@ -2951,7 +2982,11 @@ class SyncManagerClass {
       }
 
       AppStorage.removePendingSyncDeletions(pushPayload.deletions || []);
-      AppStorage.removePendingSyncMutations(pushPayload);
+      AppStorage.removePendingSyncMutations(
+        searchHistoryAckSnapshot !== null
+          ? { ...pushPayload, searchHistory: searchHistoryAckSnapshot }
+          : pushPayload
+      );
       AppStorage.setNumber(StorageKeys.SYNC_LAST_TIME, Date.now());
       this.lastError = null;
       this.lastErrorKind = null;

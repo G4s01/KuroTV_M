@@ -2370,17 +2370,20 @@ export const AppStorage = {
       if (Array.isArray(processed.searchHistory) && Array.isArray(current.searchHistory)) {
         const procMap = new Map<string, number>();
         for (const s of processed.searchHistory) {
-          const key = (s?.query || '').trim().toLowerCase();
+          const key = (typeof s?.query === 'string' ? s.query : '').trim().toLowerCase();
           if (!key) continue;
-          const ts = typeof s?.timestamp === 'number' ? s.timestamp : 0;
+          const ts =
+            typeof s?.timestamp === 'number' && Number.isFinite(s.timestamp) ? s.timestamp : 0;
           const prev = procMap.get(key);
           procMap.set(key, prev === undefined ? ts : Math.max(prev, ts));
         }
         current.searchHistory = current.searchHistory.filter((s: any) => {
-          const key = (s?.query || '').trim().toLowerCase();
+          const key = (typeof s?.query === 'string' ? s.query : '').trim().toLowerCase();
+          if (!key) return false;
           const procTime = procMap.get(key);
           if (procTime === undefined) return true;
-          const curTime = typeof s?.timestamp === 'number' ? s.timestamp : 0;
+          const curTime =
+            typeof s?.timestamp === 'number' && Number.isFinite(s.timestamp) ? s.timestamp : 0;
           return curTime > procTime;
         });
         if (current.searchHistory.length === 0) delete current.searchHistory;

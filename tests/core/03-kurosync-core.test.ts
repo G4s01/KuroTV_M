@@ -2673,6 +2673,135 @@ export async function runKuroSyncCoreTests(): Promise<void> {
       'F9 integration: searchHistory modificata durante pushDelta deve sopravvivere all\'ack'
     );
 
+    // --- Regressione: searchHistory stantia (assente da getSearchHistory / mergedState) non deve restare IN ATTESA ---
+    AppStorage.clearPendingSyncMutations();
+    AppStorage.clearPendingSyncDeletions();
+    AppStorage.clearKnownTombstones();
+    AppStorage.remove(StorageKeys.SEARCH_HISTORY);
+
+    // Case 1: pushPending senza altri payload (solo ricerca stantia / malformata in coda)
+    AppStorage.setObject(StorageKeys.SYNC_PENDING_MUTATIONS, {
+      searchHistory: [
+        { query: 'Vecchia Ricerca', timestamp: 100 },
+        { query: '   ', timestamp: 110 },
+      ],
+    });
+    let stalePushCalled = false;
+    (SyncManager as any).isSyncing = false;
+    (SyncManager as any).client = {
+      getBaseUrl: () => 'https://sync-f1.example',
+      setBaseUrl: () => {},
+      getDeviceToken: () => 'tok-f1',
+      setDeviceToken: () => {},
+      pushDelta: async () => {
+        stalePushCalled = true;
+        return { ok: true, serverTime: 9100, appliedCount: 0 };
+      },
+    };
+    const stalePushOnlyRes = await SyncManager.pushPending(false, { manual: true });
+    assert.strictEqual(stalePushOnlyRes.ok, true);
+    assert.strictEqual(stalePushCalled, false, 'Solo searchHistory vuota/stantia non deve fare push inutile');
+    assert.strictEqual(
+      AppStorage.getPendingSyncMutations().searchHistory,
+      undefined,
+      'searchHistory stantia e malformata deve essere rimossa da pushPending'
+    );
+
+    // Case 2: performFullSync con altro payload (server riceve searchHistory: []) -> ricerca stantia rimossa, modifica in-flight preservata
+    AppStorage.clearPendingSyncMutations();
+    AppStorage.clearPendingSyncDeletions();
+    AppStorage.setNumber(StorageKeys.SYNC_LAST_TIMESTAMP, 5000);
+    AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, 'prof-stale-search');
+    AppStorage.setProfileLastSyncTimestamp('prof-stale-search', 5000);
+    AppStorage.recordSyncMutation('sharedSettings', { endingThresholdSeconds: 60 });
+    AppStorage.recordSyncMutation('searchHistory', { query: 'Ricerca Eliminata', timestamp: 200 });
+    let resolveFullPush!: (value: any) => void;
+    let fullPushStartedResolve!: () => void;
+    const fullPushStarted = new Promise<void>((res) => {
+      fullPushStartedResolve = res;
+    });
+    let pushedSearchHistoryOnFullSync: any = undefined;
+    (SyncManager as any).isSyncing = false;
+    (SyncManager as any).client = {
+      getBaseUrl: () => 'https://sync-f1.example',
+      setBaseUrl: () => {},
+      getDeviceToken: () => 'tok-f1',
+      setDeviceToken: () => {},
+      pullDelta: async () => ({
+        serverTime: 6000,
+        deltas: {
+          favorites: [],
+          continueWatching: [],
+          watchHistory: [],
+          watchProgress: [],
+          sharedSettings: {},
+          searchHistory: [],
+        },
+        tombstones: [],
+      }),
+      pushDelta: (payload: any) => {
+        pushedSearchHistoryOnFullSync = payload.searchHistory;
+        fullPushStartedResolve();
+        return new Promise((res) => {
+          resolveFullPush = res;
+        });
+      },
+    };
+    const fullSyncPromise = SyncManager.performFullSync(undefined, false, { manual: true });
+    await fullPushStarted;
+    AppStorage.recordSyncMutation('searchHistory', { query: 'Ricerca Nuova', timestamp: 7000 });
+    resolveFullPush({ ok: true, serverTime: 6100, appliedCount: 2 });
+    const fullSyncStaleRes = await fullSyncPromise;
+    assert.strictEqual(fullSyncStaleRes.ok, true);
+    assert.deepStrictEqual(pushedSearchHistoryOnFullSync, [], 'performFullSync deve inviare searchHistory: []');
+    const afterFullSyncStale = AppStorage.getPendingSyncMutations();
+    assert.strictEqual(
+      afterFullSyncStale.searchHistory?.length,
+      1,
+      'La ricerca stantia deve essere rimossa mentre la ricerca in-flight deve restare'
+    );
+    assert.strictEqual(afterFullSyncStale.searchHistory?.[0]?.query, 'Ricerca Nuova');
+
+    // Case 3: performFullSync con SOLO ricerca stantia (senza altri payload)
+    AppStorage.clearPendingSyncMutations();
+    AppStorage.clearPendingSyncDeletions();
+    AppStorage.remove(StorageKeys.SEARCH_HISTORY);
+    AppStorage.recordSyncMutation('searchHistory', { query: 'Solo Stantia', timestamp: 300 });
+    let emptyFullPushCalled = false;
+    (SyncManager as any).isSyncing = false;
+    (SyncManager as any).client = {
+      getBaseUrl: () => 'https://sync-f1.example',
+      setBaseUrl: () => {},
+      getDeviceToken: () => 'tok-f1',
+      setDeviceToken: () => {},
+      pullDelta: async () => ({
+        serverTime: 6200,
+        deltas: {
+          favorites: [],
+          continueWatching: [],
+          watchHistory: [],
+          watchProgress: [],
+          sharedSettings: {},
+          searchHistory: [],
+        },
+        tombstones: [],
+      }),
+      pushDelta: async () => {
+        emptyFullPushCalled = true;
+        return { ok: true, serverTime: 6300, appliedCount: 0 };
+      },
+    };
+    const fullSyncOnlyStaleRes = await SyncManager.performFullSync(undefined, false, { manual: true });
+    assert.strictEqual(fullSyncOnlyStaleRes.ok, true);
+    assert.strictEqual(emptyFullPushCalled, false, 'performFullSync non deve inviare push vuoto per sola ricerca stantia');
+    assert.strictEqual(
+      AppStorage.getPendingSyncMutations().searchHistory,
+      undefined,
+      'performFullSync deve rimuovere la ricerca stantia dalla coda anche senza pushDelta'
+    );
+    AppStorage.clearProfileLastSyncTimestamp('prof-stale-search');
+    AppStorage.remove(StorageKeys.SYNC_PROFILE_ID);
+
     // --- F28: normalizzazione playerTapDelayMs in mergeLocalAndRemote ---
     const emptyBaseF28: LocalStorageState = {
       favorites: [],
