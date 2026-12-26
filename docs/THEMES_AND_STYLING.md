@@ -13,17 +13,35 @@ Sui display moderni OLED, AMOLED e Super AMOLED, i pixel neri (`#000000`) sono f
 
 ---
 
-## 🌈 Palette dei Temi Disponibili
+## 🌈 Galleria Temi Unificata (4 Core + 12 Preset + Custom)
 
-Tutti i temi mantengono il background nero OLED puro, variando il colore primario d'accento:
+Il sistema temi ([`src/theme/unistyles.ts`](../src/theme/unistyles.ts), [`src/theme/colorUtils.ts`](../src/theme/colorUtils.ts), [`src/theme/customPresets.ts`](../src/theme/customPresets.ts)) offre **14 card tema sempre visibili** più la card **`PERSONALIZZATO`**:
 
-| Tema | ID | Colore Primario | Icona SVG | Note di Design |
-|---|---|---|---|---|
-| **OLED Puro** | `oled` | `#E50914` (Rosso Vivo) | `theme-oled.svg` | Tema predefinito iconico |
-| **Pikachu** | `pikachu` | `#FAD61D` (Giallo Elettrico) | `theme-pikachu.svg` | Ispirato all'estetica Pokémon |
-| **Orchidea** | `orchid` | `#E941FB` (Magenta Fluido) | `theme-orchid.svg` | Toni cyberpunk / neon |
-| **Rainbow** | `rainbow` | `#73FEC8` (Turchese Menta) | `theme-rainbow.svg` | Tinta pastello ad alto contrasto |
-| **Personalizzato** | `custom` | Configurabile | `theme-custom.svg` | Scelto dall'utente |
+### Temi Core (dual-mode Dark / Light)
+| Tema | ID | Primario Dark | Primario Light | Icona SVG | Note |
+|---|---|---|---|---|---|
+| **OLED Puro** | `oled` | `#E50914` | `#E50914` | `theme-oled.svg` | Sfondo `#000000` / `#FFFFFF` |
+| **Pikachu** | `pikachu` | `#FAD61D` | `#F62D14` | `theme-pikachu.svg` | Ispirato all'estetica Pokémon |
+| **Orchidea** | `orchid` | `#E941FB` | `#9334C2` | `theme-orchid.svg` | Toni magenta / viola |
+| **Rainbow** | `rainbow` | `#73FEC8` | `#FB6EFF` | `theme-rainbow.svg` | Palette pastello ad alto contrasto |
+
+### Preset Curati (12 varianti)
+- **2 Coppie Dual-Mode** (condividono slot nella galleria e si invertono al secondo tap o dal pulsante `MODALITÀ`):
+  - **NORD** (`nord-dark`) ↔ **NORD CHIARO** (`nord-light`)
+  - **SMERALDO** (`emerald`) ↔ **MENTA CHIARA** (`mint-daylight`)
+- **6 Preset Solo Dark**: `TOKYO NIGHT`, `CATPPUCCIN`, `CYBERPUNK`, `DRACULA`, `GRUVBOX`, `TRAMONTO`
+- **2 Preset Solo Light**: `CARTA CALDA`, `SAKURA`
+- **Regola anti-fallback**: nessun preset viene mai nascosto in base alla modalità attiva. Quando è selezionato un preset single-mode, il secondo tap è un no-op silenzioso e il pulsante `MODALITÀ` mostra `SOLO DARK` / `SOLO LIGHT` disabilitato (nessun ritorno indesiderato al tema default `OLED`).
+
+### Tema Personalizzato (`custom`) & Custom Theme Studio (19 Token)
+- **Palette Dual-Mode Isolate**: salvate localmente in MMKV su `settings.customColors.custom.dark` e `settings.customColors.custom.light` (con fallback di migrazione da `settings.customColors.custom` per il solo `dark`, `settings.themePresetId` e `settings.customMode`; non sincronizzate su KuroSync).
+- **4 Gruppi di Token (19 totali)**:
+  - `ACCENTO` (6): `primary`, `primaryHover`, `accent`, `focusRing`, `focusCard`, `focusGlow` (alpha)
+  - `SUPERFICI` (5): `background`, `card`, `surface`, `surfaceSubtle`, `overlay` (alpha)
+  - `TESTI` (5): `text`, `textSecondary`, `textMuted`, `border`, `borderActive`
+  - `STATI` (3): `success`, `warning`, `error`
+- **Editor Colore Touch-Native (`ColorPickerPanel.tsx` / `ColorPickerBottomSheet.tsx`)**: pad 2D Saturation/Value, slider Hue (`0°–360°`) e Alpha (`0%–100%`) resi nativamente con `expo-linear-gradient`, input HEX/RGBA e R/G/B/A% IME-safe (`defaultValue` + `key`), `COPIA`/`INCOLLA` via `expo-clipboard`, 16 quick swatch e fino a 8 colori riutilizzabili dal tema attivo. Su tablet landscape lo Studio passa automaticamente al layout master-detail side-by-side.
+- **Azioni Rapide & Portabilità JSON (`JsonPaletteModal.tsx`)**: `AUTO-DERIVA` (`deriveAccentTokens`), export/import JSON compatibile con **KuroTV Desktop** (`{ version: 1, mode, colors }` o mappa piatta) con sanitizzazione `sanitizeCustomThemeColors` e `RESET` protetto da `ConfirmModal` (che consuma live `theme.colors.overlay`).
 
 Le icone SVG ufficiali risiedono in [`assets/icons/`](../assets/icons/) e vengono renderizzate ad alta risoluzione tramite `expo-image`.
 
@@ -56,10 +74,13 @@ Kuro Mobile adotta un'estetica hacker-friendly ad alto contrasto con font monosp
 
 ---
 
-## ⚙️ Schermata Impostazioni Minimale
+## ⚙️ Schermata Impostazioni & Apparenza (`app/settings/appearance.tsx`)
 
-La schermata impostazioni è strutturata per la massima essenzialità visiva:
-- **Tema**: Griglia di pulsanti quadrati a sole icone SVG, priva di etichette testuali o descrizioni prolisse. Il tocco sul tema attivo inverte istantaneamente la modalità tra Scuro e Chiaro, con badge indicatore e contrasto YIQ automatico.
+La schermata Impostazioni adotta un'architettura Hub & Spoke a 9 sotto-pagine; il reparto **Apparenza** è strutturato per controllo visivo immediato su smartphone:
+- **Anteprima Live Sticky (`ThemeLivePreview.tsx`)**: miniatura dell'UI mobile (barra ricerca, poster card, `RIPRODUCI`, `LISTA`, chip semantici e mini bottom tab bar) + 3 badge di contrasto WCAG (`TESTO / SFONDO`, `TESTO / CARD`, `TESTO / CTA`). Su smartphone e tablet portrait resta fissata in alto (`stickyHeaderIndices={[0]}` in variante `compact`) durante lo scorrimento.
+- **Galleria Temi Unificata (`ThemeSettingsCard.tsx`)**: barra `MODALITÀ` + `PERSONALIZZA COPIA` ancorata sopra la griglia responsiva (`2` colonne `< 380dp`, `3` smartphone standard, `4` tablet) con `borderWidth: 2` fisso e card `PERSONALIZZATO` tratteggiata a tutta larghezza.
+- **Sincronizzazione Sistema Android**: `app/_layout.tsx` regola `StatusBar` e `NavigationBar` in base a `mode === 'light'` (anche sui temi `custom` chiari) e aggiorna `SystemUI.setBackgroundColorAsync(theme.colors.background)` per eliminare flash visivi.
+- **Navbar di Sistema Android**: switch tra `NASCONDI (SWIPE)` e `SEMPRE VISIBILE`.
 - **Sorgente**: Selezione immediata del dominio AnimeWorld tramite chip rapidi `.AC`, `.SO`, `.TV` o inserimento di un URL manuale completo.
 - **Cronologia & Slider Retention**: Componente interattivo a 5 step (`OFF`, `30gg`, `60gg`, `90gg`, `ON`) per la conservazione dello storico con occultamento dinamico della tab e protezione rotta in `OFF` (`<Tabs.Protected guard={isHistoryEnabled}>`), abbinato al pulsante di svuotamento rapido della cronologia protetto da modale in-app a tema.
 - **Informazioni & Changelog Scrollabile**: Dettagli su Nome, Stack, Package, Versione, Build e Architettura, accompagnati da un box del changelog scrollabile (`nestedScrollEnabled`, `maxHeight: 220`) per consultare le novità della versione corrente o in arrivo senza troncamenti.

@@ -222,12 +222,29 @@ La schermata Palinsesto visualizza la programmazione delle uscite anime settiman
 
 ---
 
-## 🎨 Motore dei Temi & Reattività Istantanea
+## 🎨 Motore dei Temi, Custom Theme Studio & Reattività Istantanea
 
-Il motore dei temi (in [`src/theme/unistyles.ts`](../src/theme/unistyles.ts)) combina le specifiche di un design token moderno con la reattività immediata di React Context:
+Il motore dei temi (`src/theme/unistyles.ts`, `src/theme/colorUtils.ts`, `src/theme/customPresets.ts`) combina design token OLED/Light/Custom con reattività immediata tramite React Context:
 
-1. **Clonazione dell'Oggetto Tema**: Quando l'utente seleziona un nuovo tema, `ThemeProvider` clona l'oggetto tema `{ ...newTheme, colors: { ...newTheme.colors } }`. Questo genera una nuova referenza in memoria, forzando il re-render istantaneo di tutti i componenti registrati con `useTheme()`.
-2. **Hook Flessibile `useTheme()`**: Supporta sia l'accesso diretto (`theme.colors.primary`) che la destrutturazione (`const { theme } = useTheme()`).
+1. **Clonazione dell'Oggetto Tema & Stato Completo**: `ThemeProvider` espone `family`, `mode`, `activePresetId`, `activeThemeName`, `customPalettes` e le azioni (`selectThemeFamily`, `selectPresetTheme`, `toggleThemeMode`, `setCustomToken`, `commitCustomPalette`, `setCustomPalette`, `resetCustomToken`, `resetCustomPalette`, `cloneCurrentThemeToCustom`), aggiornando sia `useTheme()` sia `StyleSheet.create((theme) => ...)`.
+2. **Galleria Fissa & Preset Single-Mode**: 4 temi core dual-mode + 2 coppie (`nord-dark ↔ nord-light`, `emerald ↔ mint-daylight`) + 6 preset solo-dark + 2 preset solo-light (14 card sempre visibili + card `PERSONALIZZATO`); i preset senza variante alternativa restano invariati al secondo tap (nessun reset a `OLED`).
+3. **Storage Dual-Mode Locale**: `settings.customColors.custom.dark`, `settings.customColors.custom.light`, `settings.themePresetId` e `settings.customMode` in MMKV (con migrazione fallback legacy per il solo `dark` e zero propagazione verso KuroSync).
+4. **SystemUI, StatusBar & Overlay**: `app/_layout.tsx` aggiorna icone di sistema tramite `mode === 'light'` e background finestra con `SystemUI.setBackgroundColorAsync(theme.colors.background)`; `ConfirmModal` e le nuove modali di Aspetto leggono `theme.colors.overlay`.
+
+---
+
+## 💬 Commenti AnimeWorld & Mini-PiP in Player
+
+- **Parser & Servizi (`src/services/scraper/parsers/comments.parser.ts`, `src/types/comment.ts`)**: parsing HTML puro JavaScript (`cheerio/slim`) per commenti serie ed episodio (`resolveEpisodeCommentId`), date italiane, menzioni `@utente` strutturate, sanitizzazione URL ed errori `CommentAuthError`.
+- **UI & Filtri (`src/components/comments/`)**: `comment-filters.ts`, `CommentCard.tsx`, `CommentsToolbar.tsx`, `CommentsPanel.tsx`, `CommentsModal.tsx` con ricerca testuale evidenziata, filtro per autore e ordinamento `newest`/`oldest`.
+- **Mini-PiP In-Player (`src/components/player/PlayerMiniPipOverlay.tsx`, `comments-pip.ts`)**: riquadro 16:9 trascinabile con snap ai 4 angoli, pinch-to-resize con limiti adattivi e spostamento automatico sopra la tastiera.
+
+---
+
+## 🔔 Notifiche Locali Periodiche & Background Task
+
+- **Servizio (`src/services/notifications/`)**: `notifications-service.ts` (canali Android `episodes` e `updates`), `background-check.ts` (check episodi da *Continua a guardare* e opzionalmente *Preferiti*, più aggiornamenti OTA), `background-task.ts` (registrazione globale WorkManager `kurotv-periodic-notifications-check` via `expo-task-manager` + `expo-background-task`) e `notification-store.ts`.
+- **UI Impostazioni (`app/settings/notifications.tsx`)**: switch granulari (`NotificationToggleRow.tsx`), slider intervalli discreti (`NotificationIntervalSlider.tsx`), diagnostica task e navigazione al tap tramite `resolveNotificationTapRoute`.
 
 ---
 

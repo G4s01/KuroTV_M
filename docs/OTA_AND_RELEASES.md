@@ -89,7 +89,7 @@ Lo script automatico di rilascio è ottimizzato specificamente per smartphone An
    - `apkUrl`, `apks['arm64-v8a']` e `apks.universal` puntati all'unico APK arm64-v8a (`/mobile/latest.apk`)
    - `sha256` dell'APK
    - `releaseNotes`
-7. **Upload su R2**: Carica **esclusivamente 2 file in sovrascrittura**: `mobile/manifest.json` e `mobile/latest.apk` sul bucket R2 privato sotto il percorso `mobile/`, azzerando qualsiasi consumo superfluo di spazio. Nessun file legacy o versionato viene accumulato su R2.
+7. **Upload su R2**: Carica **esclusivamente 2 file in sovrascrittura**: `mobile/manifest.json` e `mobile/latest.apk` sul bucket R2 privato sotto il percorso `mobile/`, azzerando qualsiasi consumo superfluo di spazio. Nessun file legacy o versionato viene accumulato su R2. La pulizia automatica (`scripts/clean-r2-old-versions.mjs`) tutela esplicitamente tutte le chiavi canoniche in `PROTECTED_KEYS` (root, `tv/`, `mobile/`, `desktop/`), verificata in `tests/r2-cleanup-verification.test.ts`.
 8. **Release GitHub**: Crea contestualmente il tag e la Release su GitHub con le note di rilascio e carica l'APK standalone versionato `arm64-v8a`.
 
 ---

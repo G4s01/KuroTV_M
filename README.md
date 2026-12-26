@@ -108,6 +108,18 @@ Kuro è una suite coordinata per lo streaming anime concepita per coprire ogni s
 - **Hero Card Prossima Uscita**: scheda in evidenza con countdown e accesso immediato alla serie.
 - **Timeline a Chip**: navigazione rapida per giorno con badge di stato (`USCITO`, `IN PAUSA`, `PROGRAMMATO`).
 
+### 🎨 Temi Dinamici & Custom Theme Studio
+- **Galleria Temi Unificata**: 4 temi core dual-mode (OLED Puro, Pikachu, Orchidea, Rainbow) + 12 preset curati sempre visibili (2 coppie Dark/Light + 6 solo Dark + 2 solo Light, senza mai nascondere varianti o fare fallback a OLED) + card `PERSONALIZZATO`.
+- **Custom Theme Studio a 19 Token**: editor colore touch-native con pad 2D SV e slider Hue/Alpha via `expo-linear-gradient`, input HEX/RGBA/RGB IME-safe, copia/incolla da clipboard, derivazione automatica accenti, palette dark/light indipendenti e import/export JSON compatibile con **KuroTV Desktop**.
+- **Anteprima Live Sticky & WCAG**: miniatura fedele dell'UI mobile ancorata in alto allo scorrimento su smartphone, con ratio contrasto WCAG (`AAA`/`AA`/`AA*`/`BASSO`) e `StatusBar`/`NavigationBar`/`SystemUI` sincronizzati anche su temi custom chiari.
+
+### 💬 Commenti AnimeWorld & Mini-PiP In-Player
+- **Commenti Serie & Episodio**: lettura commenti della scheda anime e del singolo episodio con ricerca testuale, filtro per autore, menzioni evidenziate e ordinamento cronologico (`newest` / `oldest`).
+- **Mini-PiP Trascinabile & Pinch-to-Resize**: durante la lettura dei commenti nel player, il video resta visibile in un riquadro 16:9 trascinabile con snap ai 4 angoli, ridimensionabile con due dita e spostamento automatico all'apertura della tastiera.
+
+### 🔔 Notifiche Locali Periodiche
+- **Controlli in Background**: task periodico Android (`expo-background-task` + `expo-notifications`) con canali separati per **nuovi episodi** (anche dai Preferiti opzionalmente) e **aggiornamenti OTA**, configurabile in `Impostazioni → Notifiche`.
+
 ### 🖤 Design System OLED
 - **Nero Assoluto (`#000000`)**: spegnimento completo dei pixel sui display AMOLED per il massimo risparmio energetico.
 - **Tipografia Tecnica Monospace**: stile ad alto contrasto conforme YIQ per una leggibilità ottimale.
@@ -129,6 +141,8 @@ Kuro è una suite coordinata per lo streaming anime concepita per coprire ogni s
 | **Data Fetching** | **@tanstack/react-query v5** | Caching asincrono e deduplicazione delle richieste |
 | **Scraper Core** | **cheerio/slim** + **htmlparser2** | Parsing HTML puro JavaScript 100% compatibile Hermes |
 | **Fotocamera** | **expo-camera (CameraView)** | Scansione QR code touch-native senza permessi audio |
+| **Gradienti & UI** | **expo-linear-gradient** & **expo-system-ui** | Pad SV/Hue/Alpha a 60/120 FPS e sync sfondo finestra Android |
+| **Notifiche & Task** | **expo-notifications** & **expo-background-task** | Avvisi periodici locali per nuovi episodi e aggiornamenti OTA |
 
 ---
 

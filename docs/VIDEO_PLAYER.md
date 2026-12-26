@@ -153,3 +153,15 @@ Il player video integra il supporto nativo alla visione offline e al download im
    - Azzeramento totale del tempo di caricamento (buffering a 0ms) e consumo nullo di traffico dati.
 3. **Badge OSD `LOCALE / OFFLINE`**:
    - Quando l'episodio è riprodotto da disco, l'header OSD espone il badge visivo verde **`LOCALE / OFFLINE`**, informando l'utente dello stato di visione offline garantita anche in totale assenza di connessione internet.
+
+---
+
+## 💬 Commenti In-Player & Mini-PiP Trascinabile
+
+Il player integra la lettura dei commenti AnimeWorld dell'episodio o della serie senza interrompere la visione:
+
+1. **Overlay Mini-PiP 16:9 (`PlayerMiniPipOverlay.tsx`, `comments-pip.ts`)**:
+   - All'apertura dei commenti nel player, il video prosegue in un riquadro Mini-PiP mobile sovrapposto ai commenti con controlli rapidi play/pausa e ritorno a schermo intero.
+   - **Drag & Corner Snapping**: trascinamento libero con aggancio magnetico al rilascio verso l'angolo più vicino (`top-left`, `top-right`, `bottom-left`, `bottom-right`) rispettando `insets` e `topSafeOffset`.
+   - **Pinch-to-Resize Adattivo**: ridimensionamento a due dita (`computePinchPipScale`, `computeCommentsPipWidthLimits`) con limiti differenziati per smartphone portrait, smartphone landscape e tablet, limitando comunque l'altezza al ~52% del contenitore.
+   - **Keyboard Avoidance**: riposizionamento automatico dell'angolo del Mini-PiP quando si apre la tastiera per la ricerca nei commenti (`resolvePipCornerForKeyboard`).

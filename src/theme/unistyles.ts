@@ -1217,9 +1217,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      // No paired preset for target mode: switch cleanly to base OLED theme in target mode
-      applyAndSync('oled', nextMode, null, palettesRef.current);
-      persistThemeSelection('oled', nextMode, null);
+      // Single-mode preset without a paired variant: keep current theme intact (never reset to default OLED).
       return;
     }
 
@@ -1232,10 +1230,12 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       const preset = getCustomThemePresetById(nextPresetId);
       if (!preset) return;
 
-      // Clicking the already active preset switches mode (to its pair or base opposite mode)
+      // Clicking the already active preset toggles only if it has a paired variant; otherwise no-op.
       if (presetIdRef.current === preset.id && familyRef.current !== 'custom') {
-        const toggled: ThemeMode = preset.mode === 'dark' ? 'light' : 'dark';
-        setThemeMode(toggled);
+        if (preset.pairedPresetId) {
+          const toggled: ThemeMode = preset.mode === 'dark' ? 'light' : 'dark';
+          setThemeMode(toggled);
+        }
         return;
       }
 

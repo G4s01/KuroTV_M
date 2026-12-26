@@ -1,4 +1,7 @@
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CUSTOM_THEME_PRESETS,
   QUICK_SWATCH_COLORS,
@@ -247,6 +250,53 @@ console.log('=== KuroTV Mobile: Custom Theme Studio Verification ===');
   AppStorage.saveSettings({ themeFamily: 'default', themeMode: 'oled', customMode: 'dark' });
   applyThemeFamily('default', 'dark');
   console.log('✓ Desktop JSON compatibility & custom light colorScheme OK');
+}
+
+// 7. Always-Visible Unified Gallery & No Reset-to-Default on Single-Mode Presets
+{
+  const pairedKeys = new Set<string>();
+  let darkOnlyCount = 0;
+  let lightOnlyCount = 0;
+  for (const preset of CUSTOM_THEME_PRESETS) {
+    if (preset.pairedPresetId) {
+      pairedKeys.add([preset.id, preset.pairedPresetId].sort().join('::'));
+    } else if (preset.mode === 'dark') {
+      darkOnlyCount++;
+    } else {
+      lightOnlyCount++;
+    }
+  }
+  const coreCount = THEME_PALETTES.filter((p) => p.id !== 'custom').length;
+  assert.strictEqual(coreCount, 4);
+  assert.strictEqual(pairedKeys.size, 2);
+  assert.strictEqual(darkOnlyCount, 6);
+  assert.strictEqual(lightOnlyCount, 2);
+  assert.strictEqual(coreCount + pairedKeys.size + darkOnlyCount + lightOnlyCount, 14);
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const unistylesSrc = fs.readFileSync(path.resolve(__dirname, '../src/theme/unistyles.ts'), 'utf-8');
+  assert(
+    !unistylesSrc.includes('switch cleanly to base OLED theme in target mode'),
+    'setThemeMode non deve mai fare fallback al tema default OLED sui preset single-mode'
+  );
+  assert(
+    unistylesSrc.includes('if (preset.pairedPresetId)'),
+    'selectPresetTheme deve invertire modalità solo se il preset ha una variante accoppiata'
+  );
+
+  const cardSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/components/settings/ThemeSettingsCard.tsx'),
+    'utf-8'
+  );
+  assert(
+    !cardSrc.includes('TEMI IN MODALITÀ DARK'),
+    'ThemeSettingsCard non deve nascondere preset dietro placeholder'
+  );
+  assert(
+    cardSrc.includes('isAlreadyActive && !preset.pairedPresetId'),
+    'ThemeSettingsCard deve rendere no-op il secondo tap sui preset senza variante alternativa'
+  );
+  console.log('✓ Always-visible 14-card gallery & single-mode preset guard OK');
 }
 
 console.log('\n🎉 TUTTI I TEST CUSTOM THEME STUDIO SUPERATI!\n');

@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, Pressable, type LayoutChangeEvent } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -7,8 +7,10 @@ import {
   CUSTOM_THEME_PRESETS,
   THEME_PALETTES,
   getContrastTextColor,
+  getCustomThemePresetById,
   resolveTheme,
   useTheme,
+  type CustomThemePreset,
   type ThemeColors,
   type ThemeFamily,
   type ThemeMode,
@@ -43,6 +45,7 @@ interface UnifiedThemeCardProps {
   colors: ThemeColors;
   isActive: boolean;
   mode: ThemeMode;
+  isSingleMode?: boolean;
   cardWidth: string;
   surfaceColor: string;
   textColor: string;
@@ -51,7 +54,6 @@ interface UnifiedThemeCardProps {
   primaryColor: string;
   iconSource?: any;
   onPress: () => void;
-  onLayout?: (e: LayoutChangeEvent) => void;
 }
 
 const UnifiedThemeCard: React.FC<UnifiedThemeCardProps> = React.memo(
@@ -61,6 +63,7 @@ const UnifiedThemeCard: React.FC<UnifiedThemeCardProps> = React.memo(
     colors,
     isActive,
     mode,
+    isSingleMode = false,
     cardWidth,
     surfaceColor,
     textColor,
@@ -69,13 +72,11 @@ const UnifiedThemeCard: React.FC<UnifiedThemeCardProps> = React.memo(
     primaryColor,
     iconSource,
     onPress,
-    onLayout,
   }) => {
     const badgeContrast = getContrastTextColor(colors.primary);
 
     return (
       <Pressable
-        onLayout={onLayout}
         style={({ pressed }) => [
           styles.paletteCard,
           {
@@ -87,7 +88,7 @@ const UnifiedThemeCard: React.FC<UnifiedThemeCardProps> = React.memo(
         ]}
         onPress={onPress}
         accessibilityRole="button"
-        accessibilityLabel={`${accessibilityLabel}${isActive ? ` (ATTIVO ${mode === 'dark' ? 'DARK' : 'LIGHT'})` : ''}`}
+        accessibilityLabel={`${accessibilityLabel}${isSingleMode ? ` (SOLO ${mode === 'dark' ? 'DARK' : 'LIGHT'})` : ''}${isActive ? ` (ATTIVO ${mode === 'dark' ? 'DARK' : 'LIGHT'})` : ''}`}
         accessibilityState={{ selected: isActive }}
       >
         <View
@@ -136,7 +137,7 @@ const UnifiedThemeCard: React.FC<UnifiedThemeCardProps> = React.memo(
             </View>
           </View>
 
-          {isActive && (
+          {isActive ? (
             <View style={[styles.paletteModeBadge, { backgroundColor: colors.primary }]}>
               <Ionicons
                 name={mode === 'dark' ? 'moon' : 'sunny'}
@@ -147,7 +148,20 @@ const UnifiedThemeCard: React.FC<UnifiedThemeCardProps> = React.memo(
                 {mode === 'dark' ? 'DARK' : 'LIGHT'}
               </Text>
             </View>
-          )}
+          ) : isSingleMode ? (
+            <View
+              style={[
+                styles.paletteSingleModeIcon,
+                { backgroundColor: `${colors.surface}E6`, borderColor: colors.border },
+              ]}
+            >
+              <Ionicons
+                name={mode === 'dark' ? 'moon' : 'sunny'}
+                size={9}
+                color={colors.textSecondary}
+              />
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.paletteCardMeta}>
@@ -190,38 +204,46 @@ export function ThemeSettingsCard({
     () => THEME_PALETTES.filter((p) => p.id !== 'custom'),
     []
   );
-  const darkPresetCount = React.useMemo(
-    () => CUSTOM_THEME_PRESETS.filter((p) => p.mode === 'dark').length,
-    []
-  );
-  const lightPresetCount = React.useMemo(
-    () => CUSTOM_THEME_PRESETS.filter((p) => p.mode === 'light').length,
-    []
-  );
-  const modePresets = React.useMemo(
-    () => CUSTOM_THEME_PRESETS.filter((p) => p.mode === mode),
-    [mode]
-  );
 
-  // Measure real card height once so Dark (12 cards) and Light (8 cards) occupy identical vertical height,
-  // preventing any scroll offset jump or button shift when toggling Dark <-> Light.
-  const [measuredCardHeight, setMeasuredCardHeight] = React.useState(106);
-  const handleFirstCardLayout = React.useCallback((e: LayoutChangeEvent) => {
-    const h = Math.round(e.nativeEvent.layout.height);
-    if (h > 60) {
-      setMeasuredCardHeight((prev) => (Math.abs(prev - h) > 1 ? h : prev));
+  // Build a stable, always-visible gallery with constant card count (14 cards total):
+  // - 4 core themes (dual-mode)
+  // - 2 paired preset slots (reflecting current mode, toggling on repeat tap)
+  // - 6 dark-only presets (always visible; repeat tap is a no-op)
+  // - 2 light-only presets (always visible; repeat tap is a no-op)
+  const galleryPresets = React.useMemo<CustomThemePreset[]>(() => {
+    const seenPairs = new Set<string>();
+    const paired: CustomThemePreset[] = [];
+    const darkOnly: CustomThemePreset[] = [];
+    const lightOnly: CustomThemePreset[] = [];
+
+    for (const preset of CUSTOM_THEME_PRESETS) {
+      if (preset.pairedPresetId) {
+        const pairKey = [preset.id, preset.pairedPresetId].sort().join('::');
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+        const counterpart = getCustomThemePresetById(preset.pairedPresetId);
+        const preferred =
+          preset.mode === mode
+            ? preset
+            : counterpart && counterpart.mode === mode
+              ? counterpart
+              : preset;
+        paired.push(preferred);
+      } else if (preset.mode === 'dark') {
+        darkOnly.push(preset);
+      } else {
+        lightOnly.push(preset);
+      }
     }
-  }, []);
 
-  const maxCardCount = corePalettes.length + Math.max(darkPresetCount, lightPresetCount);
-  const currentCardCount = corePalettes.length + modePresets.length;
-  const maxRows = Math.ceil(maxCardCount / columns);
-  const currentRows = Math.ceil(currentCardCount / columns);
-  const extraRows = Math.max(0, maxRows - currentRows);
-  const extraDarkCount = Math.max(0, darkPresetCount - lightPresetCount);
-  const extraHintHeight =
-    extraRows > 0 ? extraRows * measuredCardHeight + (extraRows - 1) * 8 : 0;
-  const reservedGridHeight = maxRows * measuredCardHeight + (maxRows - 1) * 8;
+    return [...paired, ...darkOnly, ...lightOnly];
+  }, [mode]);
+
+  const activePresetObj = React.useMemo(
+    () => (family !== 'custom' && activePresetId ? getCustomThemePresetById(activePresetId) : undefined),
+    [family, activePresetId]
+  );
+  const isSingleModePreset = Boolean(activePresetObj && !activePresetObj.pairedPresetId);
 
   const customPreviewColors = React.useMemo(
     () => resolveTheme('custom', mode, customPalettes[mode]).colors,
@@ -239,9 +261,14 @@ export function ThemeSettingsCard({
     selectThemeFamily(id);
   };
 
-  const handleSelectPreset = (presetId: string) => {
+  const handleSelectPreset = (preset: CustomThemePreset) => {
+    const isAlreadyActive = family !== 'custom' && activePresetId === preset.id;
+    // Unpaired preset already active: deliberate no-op (no fallback to default OLED, no haptic change).
+    if (isAlreadyActive && !preset.pairedPresetId) {
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    selectPresetTheme(presetId);
+    selectPresetTheme(preset.id);
   };
 
   const handleSelectCustom = () => {
@@ -253,6 +280,7 @@ export function ThemeSettingsCard({
   };
 
   const handleToggleMode = () => {
+    if (isSingleModePreset) return;
     Haptics.selectionAsync().catch(() => {});
     toggleThemeMode();
   };
@@ -274,10 +302,10 @@ export function ThemeSettingsCard({
         TEMI &amp; PALETTE DINAMICA
       </Text>
       <Text style={[styles.gallerySubtitle, { color: theme.colors.textSecondary }]}>
-        TOCCA UN TEMA. TOCCA DI NUOVO QUELLO ATTIVO PER INVERTIRE DARK / LIGHT.
+        TOCCA UN TEMA. I TEMI CON DOPPIA VARIANTE SI INVERTONO DARK / LIGHT AL SECONDO TOCCO.
       </Text>
 
-      {/* Mode Toggle & Clone Action Bar (pinned above grid so height changes never move it) */}
+      {/* Mode Toggle & Clone Action Bar (pinned above grid) */}
       <View style={styles.themeActionBar}>
         <Pressable
           style={({ pressed }) => [
@@ -285,20 +313,33 @@ export function ThemeSettingsCard({
             {
               backgroundColor: theme.colors.card,
               borderColor: theme.colors.border,
-              opacity: pressed ? 0.8 : 1,
+              opacity: isSingleModePreset ? 0.6 : pressed ? 0.8 : 1,
             },
           ]}
           onPress={handleToggleMode}
+          disabled={isSingleModePreset}
           accessibilityRole="button"
-          accessibilityLabel={`MODALITÀ ${mode === 'dark' ? 'DARK' : 'LIGHT'}. TOCCA PER CAMBIARE.`}
+          accessibilityState={{ disabled: isSingleModePreset }}
+          accessibilityLabel={
+            isSingleModePreset
+              ? `QUESTO TEMA È DISPONIBILE SOLO IN MODALITÀ ${mode === 'dark' ? 'DARK' : 'LIGHT'}`
+              : `MODALITÀ ${mode === 'dark' ? 'DARK' : 'LIGHT'}. TOCCA PER CAMBIARE.`
+          }
         >
           <Ionicons
             name={mode === 'dark' ? 'moon' : 'sunny'}
             size={15}
-            color={theme.colors.text}
+            color={isSingleModePreset ? theme.colors.textMuted : theme.colors.text}
           />
-          <Text style={[styles.modeToggleText, { color: theme.colors.text }]}>
-            MODALITÀ: {mode === 'dark' ? 'DARK' : 'LIGHT'}
+          <Text
+            style={[
+              styles.modeToggleText,
+              { color: isSingleModePreset ? theme.colors.textMuted : theme.colors.text },
+            ]}
+          >
+            {isSingleModePreset
+              ? `SOLO ${mode === 'dark' ? 'DARK' : 'LIGHT'}`
+              : `MODALITÀ: ${mode === 'dark' ? 'DARK' : 'LIGHT'}`}
           </Text>
         </Pressable>
 
@@ -324,77 +365,54 @@ export function ThemeSettingsCard({
         )}
       </View>
 
-      <View style={[styles.paletteGridLockedWrap, { minHeight: reservedGridHeight }]}>
-        <View style={styles.paletteGrid}>
-          {corePalettes.map((palette, idx) => {
-            const isActive = family === palette.id && !activePresetId;
-            const previewTheme = resolveTheme(palette.id, mode);
+      <View style={styles.paletteGrid}>
+        {corePalettes.map((palette) => {
+          const isActive = family === palette.id && !activePresetId;
+          const previewTheme = resolveTheme(palette.id, mode);
 
-            return (
-              <UnifiedThemeCard
-                key={palette.id}
-                label={palette.name.split(' ')[0]}
-                accessibilityLabel={`TEMA ${palette.name}`}
-                colors={previewTheme.colors}
-                isActive={isActive}
-                mode={mode}
-                cardWidth={cardWidth}
-                surfaceColor={theme.colors.card}
-                textColor={theme.colors.text}
-                mutedColor={theme.colors.textMuted}
-                borderColor={theme.colors.border}
-                primaryColor={theme.colors.primary}
-                iconSource={THEME_ICONS[palette.id]}
-                onPress={() => handleSelectCore(palette.id)}
-                onLayout={idx === 0 ? handleFirstCardLayout : undefined}
-              />
-            );
-          })}
+          return (
+            <UnifiedThemeCard
+              key={palette.id}
+              label={palette.name.split(' ')[0]}
+              accessibilityLabel={`TEMA ${palette.name}`}
+              colors={previewTheme.colors}
+              isActive={isActive}
+              mode={mode}
+              cardWidth={cardWidth}
+              surfaceColor={theme.colors.card}
+              textColor={theme.colors.text}
+              mutedColor={theme.colors.textMuted}
+              borderColor={theme.colors.border}
+              primaryColor={theme.colors.primary}
+              iconSource={THEME_ICONS[palette.id]}
+              onPress={() => handleSelectCore(palette.id)}
+            />
+          );
+        })}
 
-          {modePresets.map((preset) => {
-            const isActive = family !== 'custom' && activePresetId === preset.id;
+        {galleryPresets.map((preset) => {
+          const isActive = family !== 'custom' && activePresetId === preset.id;
+          const isSingleMode = !preset.pairedPresetId;
 
-            return (
-              <UnifiedThemeCard
-                key={preset.id}
-                label={preset.name}
-                accessibilityLabel={`TEMA ${preset.name}`}
-                colors={preset.colors}
-                isActive={isActive}
-                mode={preset.mode}
-                cardWidth={cardWidth}
-                surfaceColor={theme.colors.card}
-                textColor={theme.colors.text}
-                mutedColor={theme.colors.textMuted}
-                borderColor={theme.colors.border}
-                primaryColor={theme.colors.primary}
-                onPress={() => handleSelectPreset(preset.id)}
-              />
-            );
-          })}
-        </View>
-
-        {extraRows > 0 && extraDarkCount > 0 && (
-          <Pressable
-            style={({ pressed }) => [
-              styles.lightExtraHint,
-              {
-                height: extraHintHeight,
-                backgroundColor: theme.colors.card,
-                borderColor: theme.colors.border,
-                opacity: pressed ? 0.78 : 1,
-              },
-            ]}
-            onPress={handleToggleMode}
-            accessibilityRole="button"
-            accessibilityLabel={`PASSA A MODALITÀ DARK PER VEDERE ALTRI ${extraDarkCount} TEMI`}
-          >
-            <Ionicons name="moon-outline" size={14} color={theme.colors.textMuted} />
-            <Text style={[styles.lightExtraHintText, { color: theme.colors.textMuted }]}>
-              +{extraDarkCount} TEMI IN MODALITÀ DARK
-            </Text>
-          </Pressable>
-        )}
+          return (
+            <UnifiedThemeCard
+              key={preset.pairedPresetId ? [preset.id, preset.pairedPresetId].sort().join('::') : preset.id}
+              label={preset.name}
+              accessibilityLabel={`TEMA ${preset.name}`}
+              colors={preset.colors}
+              isActive={isActive}
+              mode={preset.mode}
+              isSingleMode={isSingleMode}
+              cardWidth={cardWidth}
+              surfaceColor={theme.colors.card}
+              textColor={theme.colors.text}
+              mutedColor={theme.colors.textMuted}
+              borderColor={theme.colors.border}
+              primaryColor={theme.colors.primary}
+              onPress={() => handleSelectPreset(preset)}
+            />
+          );
+        })}
       </View>
 
       {/* Full-width Custom Theme Card */}
