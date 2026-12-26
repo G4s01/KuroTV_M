@@ -18,6 +18,8 @@ export * from './NotificationIntervalSlider';
 export * from './NotificationToggleRow';
 export * from './notifications.styles';
 export * from './SyncSettingsCard';
+export * from './SyncPendingChangesModal';
+export * from './sync-pending-utils';
 export * from './SyncDevicesCard';
 export * from './sync-devices-utils';
 export * from './SyncConnectModal';

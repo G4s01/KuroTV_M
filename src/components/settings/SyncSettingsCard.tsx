@@ -15,6 +15,8 @@ import { ConfirmModal } from '@/components/ConfirmModal';
 import { SyncConnectModal } from './SyncConnectModal';
 import { AuthorizeTvModal } from './AuthorizeTvModal';
 import { SyncProfileModal } from './SyncProfileModal';
+import { SyncPendingChangesModal } from './SyncPendingChangesModal';
+import { syncPendingStyles } from './sync-pending.styles';
 import { getContrastTextColor } from '@/theme';
 
 interface SyncSettingsCardProps {
@@ -45,6 +47,7 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
   const [connectModalInitialTab, setConnectModalInitialTab] = useState<'choose' | 'qr' | 'manual'>('choose');
   const [isAuthorizeTvModalOpen, setIsAuthorizeTvModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isPendingModalOpen, setIsPendingModalOpen] = useState(false);
   const [isDisconnectConfirmOpen, setIsDisconnectConfirmOpen] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{
     text: string;
@@ -257,14 +260,43 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
 
           {/* Pending Local Queue (when offline / paused / under VPN) */}
           {syncStatus.pendingCount > 0 ? (
-            <View style={[styles.syncRow, { borderBottomColor: theme.colors.border }]}>
+            <Pressable
+              style={[styles.syncRow, { borderBottomColor: theme.colors.border, minHeight: 48 }]}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                setIsPendingModalOpen(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`MODIFICHE IN CODA: ${syncStatus.pendingCount} IN ATTESA. TOCCA PER VISUALIZZARE.`}
+            >
               <Text style={[styles.syncRowLabel, { color: theme.colors.textMuted }]}>
                 MODIFICHE IN CODA
               </Text>
-              <Text style={[styles.syncRowValue, { color: warningColor }]}>
-                {syncStatus.pendingCount} IN ATTESA
-              </Text>
-            </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>
+                <Text style={[styles.syncRowValue, { color: warningColor, maxWidth: '100%', flexShrink: 1 }]}>
+                  {syncStatus.pendingCount} IN ATTESA
+                </Text>
+                <View
+                  style={[
+                    syncPendingStyles.pendingTriggerPill,
+                    {
+                      backgroundColor: `${warningColor}20`,
+                      borderColor: `${warningColor}40`,
+                    },
+                  ]}
+                >
+                  <Ionicons name="eye-outline" size={12} color={warningColor} />
+                  <Text
+                    style={[
+                      syncPendingStyles.pendingTriggerPillText,
+                      { color: warningColor },
+                    ]}
+                  >
+                    VEDI
+                  </Text>
+                </View>
+              </View>
+            </Pressable>
           ) : null}
 
           {/* Pause Sync Toggle Row */}
@@ -601,6 +633,13 @@ export const SyncSettingsCard: React.FC<SyncSettingsCardProps> = React.memo(({ t
         activeProfileId={syncStatus.profileId}
         theme={theme}
         onClose={() => setIsAuthorizeTvModalOpen(false)}
+      />
+
+      {/* Pending Changes Inspection Modal */}
+      <SyncPendingChangesModal
+        visible={isPendingModalOpen}
+        theme={theme}
+        onClose={() => setIsPendingModalOpen(false)}
       />
 
       {/* Profile Switch Modal */}

@@ -79,6 +79,9 @@ export default function SettingsScreen() {
         scrollToDownloadsSection();
       } else if (params.scrollTo === 'update' || UpdateStore.isAutoDownloadRequested()) {
         const isAuto = UpdateStore.isAutoDownloadRequested();
+        if (isAuto) {
+          UpdateStore.setAutoDownloadRequested(false);
+        }
         (navigation as any).setParams?.({ scrollTo: undefined });
         router.setParams({ scrollTo: '' as any });
         router.push({

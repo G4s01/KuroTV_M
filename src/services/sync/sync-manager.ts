@@ -73,6 +73,27 @@ export interface SyncStatus {
   pendingCount: number;
 }
 
+export interface PendingSyncSnapshot {
+  mutations: Record<string, any>;
+  deletions: Array<{ type: string; key: string; deletedAt?: number }>;
+  pendingCount: number;
+  titleMap: Record<string, string>;
+  thumbnailMap: Record<string, string>;
+}
+
+function countPendingSyncItems(
+  mutations: Record<string, any>,
+  deletions: Array<{ type: string; key: string; deletedAt?: number }>
+): number {
+  let count = deletions.length;
+  for (const key of Object.keys(mutations)) {
+    const val = mutations[key];
+    if (Array.isArray(val)) count += val.length;
+    else if (isPlainObject(val) && Object.keys(val).length > 0) count += 1;
+  }
+  return count;
+}
+
 function applyMergedSharedSettings(
   mergedSharedSettings: Record<string, any> | undefined,
   options: {
@@ -372,12 +393,7 @@ class SyncManagerClass {
 
     const pendingDeletions = AppStorage.getPendingSyncDeletions();
     const pendingMutations = AppStorage.getPendingSyncMutations();
-    let pendingCount = pendingDeletions.length;
-    for (const key of Object.keys(pendingMutations)) {
-      const val = pendingMutations[key];
-      if (Array.isArray(val)) pendingCount += val.length;
-      else if (val && typeof val === 'object') pendingCount += 1;
-    }
+    const pendingCount = countPendingSyncItems(pendingMutations, pendingDeletions);
 
     const isConnected = Boolean(
       deviceToken &&
@@ -401,6 +417,79 @@ class SyncManagerClass {
       isErrorDismissed: this.isErrorDismissed,
       isAutoSyncSuppressed: this.isAutoSyncSuppressed,
       pendingCount,
+    };
+  }
+
+  getPendingChanges(): PendingSyncSnapshot {
+    const deletions = AppStorage.getPendingSyncDeletions().map((d) => ({ ...d }));
+    const rawMutations = AppStorage.getPendingSyncMutations();
+    const mutations: Record<string, any> = {};
+    for (const key of Object.keys(rawMutations)) {
+      const val = rawMutations[key];
+      if (Array.isArray(val)) {
+        mutations[key] = val.map((item) => (isPlainObject(item) ? { ...item } : item));
+      } else if (isPlainObject(val)) {
+        mutations[key] = { ...val };
+      } else {
+        mutations[key] = val;
+      }
+    }
+
+    const titleMap: Record<string, string> = {};
+    const thumbnailMap: Record<string, string> = {};
+    const registerMeta = (rawId: unknown, rawTitle: unknown, rawThumb: unknown) => {
+      if (typeof rawId !== 'string') return;
+      const normId = rawId.trim().toLowerCase();
+      if (!normId) return;
+      if (typeof rawTitle === 'string' && rawTitle.trim() && !titleMap[normId]) {
+        titleMap[normId] = rawTitle.trim();
+      }
+      if (typeof rawThumb === 'string' && rawThumb.trim() && !thumbnailMap[normId]) {
+        thumbnailMap[normId] = rawThumb.trim();
+      }
+    };
+
+    const hasAnimeDeletion = deletions.some(
+      (d) =>
+        d.type === 'favorite' ||
+        d.type === 'continue_watching' ||
+        d.type === 'watch_history' ||
+        d.type === 'watch_progress'
+    );
+
+    if (hasAnimeDeletion) {
+      for (const f of AppStorage.getFavorites()) {
+        registerMeta(f?.id, f?.title, f?.thumbnail);
+      }
+      for (const c of AppStorage.getContinueWatching()) {
+        registerMeta(c?.animeId, c?.title, c?.thumbnail);
+      }
+      for (const h of AppStorage.getWatchHistory()) {
+        registerMeta(h?.animeId, h?.title, h?.thumbnail);
+      }
+      for (const p of AppStorage.getAllWatchProgress()) {
+        registerMeta(p?.animeId, p?.animeTitle, p?.thumbnail);
+      }
+      if (Array.isArray(mutations.favorites)) {
+        for (const f of mutations.favorites) registerMeta(f?.id, f?.title, f?.thumbnail);
+      }
+      if (Array.isArray(mutations.continueWatching)) {
+        for (const c of mutations.continueWatching) registerMeta(c?.animeId, c?.title, c?.thumbnail);
+      }
+      if (Array.isArray(mutations.watchHistory)) {
+        for (const h of mutations.watchHistory) registerMeta(h?.animeId, h?.title, h?.thumbnail);
+      }
+      if (Array.isArray(mutations.watchProgress)) {
+        for (const p of mutations.watchProgress) registerMeta(p?.animeId, p?.animeTitle, p?.thumbnail);
+      }
+    }
+
+    return {
+      mutations,
+      deletions,
+      pendingCount: countPendingSyncItems(mutations, deletions),
+      titleMap,
+      thumbnailMap,
     };
   }
 

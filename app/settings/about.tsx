@@ -38,6 +38,9 @@ export default function AboutSettingsScreen() {
   const shouldScrollToUpdateRef = useRef(false);
   const lastProgressEmitTimeRef = useRef(0);
   const lastProgressPercentRef = useRef(-1);
+  const isDownloadingRef = useRef(false);
+  const hasConsumedAutoDownloadRef = useRef(false);
+  const updateResultRef = useRef<UpdateCheckResult | null>(null);
   const { theme } = useTheme();
   const { isTablet } = useResponsiveLayout();
   const primaryContrast = getContrastTextColor(theme.colors.primary);
@@ -62,6 +65,7 @@ export default function AboutSettingsScreen() {
     'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'error'
   >('idle');
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  updateResultRef.current = updateResult;
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
   const [downloadedApkUri, setDownloadedApkUri] = useState<string | null>(null);
@@ -86,6 +90,11 @@ export default function AboutSettingsScreen() {
   }, []);
 
   const handleStartDownloadUpdate = useCallback(async (manifestOverride?: any) => {
+    if (isDownloadingRef.current) {
+      scrollToUpdateSection();
+      return;
+    }
+
     // Only accept manifestOverride if it is a valid UpdateManifest object (guards against Pressable event objects)
     const isManifest = (m: any): boolean =>
       Boolean(
@@ -98,8 +107,8 @@ export default function AboutSettingsScreen() {
 
     const targetManifest = isManifest(manifestOverride)
       ? manifestOverride
-      : (isManifest(updateResult?.manifest)
-          ? updateResult?.manifest
+      : (isManifest(updateResultRef.current?.manifest)
+          ? updateResultRef.current?.manifest
           : UpdateStore.getPendingUpdate()?.manifest);
 
     if (!targetManifest || typeof targetManifest !== 'object') {
@@ -107,6 +116,7 @@ export default function AboutSettingsScreen() {
       setUpdateError('MANIFEST DI AGGIORNAMENTO NON DISPONIBILE');
       return;
     }
+    isDownloadingRef.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     lastProgressEmitTimeRef.current = 0;
     lastProgressPercentRef.current = -1;
@@ -149,8 +159,10 @@ export default function AboutSettingsScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       setUpdateStatus('error');
       setUpdateError((err?.message || 'DOWNLOAD INTERROTTO').toUpperCase());
+    } finally {
+      isDownloadingRef.current = false;
     }
-  }, [updateResult, scrollToUpdateSection]);
+  }, [scrollToUpdateSection]);
 
   // Handle auto-download from startup modal or pending update synchronization
   useFocusEffect(
@@ -160,14 +172,17 @@ export default function AboutSettingsScreen() {
       const shouldScroll = isAuto || params.scrollTo === 'update';
 
       if (isAuto) {
-        (navigation as any).setParams?.({ autoDownload: undefined, scrollTo: undefined });
-        UpdateStore.setAutoDownloadRequested(false);
-        const pending = UpdateStore.getPendingUpdate();
-        if (pending && pending.isUpdateAvailable && pending.manifest) {
-          setUpdateResult(pending);
-          setUpdateStatus('available');
-          setChangelogTab('new');
-          handleStartDownloadUpdate(pending.manifest);
+        if (!hasConsumedAutoDownloadRef.current) {
+          hasConsumedAutoDownloadRef.current = true;
+          (navigation as any).setParams?.({ autoDownload: undefined, scrollTo: undefined });
+          UpdateStore.setAutoDownloadRequested(false);
+          const pending = UpdateStore.getPendingUpdate();
+          if (pending && pending.isUpdateAvailable && pending.manifest) {
+            updateResultRef.current = pending;
+            setUpdateResult(pending);
+            setChangelogTab('new');
+            handleStartDownloadUpdate(pending.manifest);
+          }
         }
       } else {
         const pending = UpdateStore.getPendingUpdate();
@@ -175,12 +190,18 @@ export default function AboutSettingsScreen() {
           setUpdateResult((prev) => prev || pending);
           setUpdateStatus((prev) => (prev === 'idle' || prev === 'error' ? 'available' : prev));
         }
+        if (params.scrollTo === 'update') {
+          (navigation as any).setParams?.({ scrollTo: undefined });
+        }
       }
 
       if (shouldScroll) {
-        (navigation as any).setParams?.({ scrollTo: undefined });
         scrollToUpdateSection();
       }
+
+      return () => {
+        hasConsumedAutoDownloadRef.current = false;
+      };
     }, [handleStartDownloadUpdate, navigation, params.autoDownload, params.scrollTo, scrollToUpdateSection])
   );
 

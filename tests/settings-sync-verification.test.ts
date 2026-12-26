@@ -24,6 +24,12 @@ import {
 } from '../src/services/notifications';
 import { DownloadService } from '../src/services/downloads';
 import { createCustomThemeEntry } from '../src/theme';
+import {
+  buildPendingSyncEntries,
+  filterPendingSyncEntries,
+  formatDurationClock,
+  humanizeAnimeSlug,
+} from '../src/components/settings/sync-pending-utils';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -553,6 +559,192 @@ async function runTests() {
       'sync-manager non deve mai scrivere NOTIFICATION_STATE'
     );
     console.log('✓ End-to-end SyncManager performFullSync & switchProfile round-trip OK');
+  }
+
+  // --------------------------------------------------------------------------
+  // 5. Pending Changes Inspection Queue & UI Contracts
+  // --------------------------------------------------------------------------
+  {
+    resetStorage();
+    AppStorage.setString(StorageKeys.SYNC_SERVER_URL, 'https://sync.example.com');
+    AppStorage.setString(StorageKeys.SYNC_DEVICE_TOKEN, 'dev-tok-pending');
+    AppStorage.setString(StorageKeys.SYNC_PROFILE_ID, 'prof-pending');
+    AppStorage.setSyncPaused(true);
+
+    // Empty sharedSettings object must not inflate pendingCount
+    AppStorage.setObject(StorageKeys.SYNC_PENDING_MUTATIONS, { sharedSettings: {} });
+    assert.equal(SyncManager.getStatus().pendingCount, 0);
+    assert.equal(SyncManager.getPendingChanges().pendingCount, 0);
+    AppStorage.clearPendingSyncMutations();
+
+    const now = Date.now();
+    // Seed local metadata so deletion resolves title/thumbnail cleanly
+    AppStorage.setObject(StorageKeys.FAVORITES, [
+      {
+        id: 'frieren.abc12',
+        title: 'Frieren',
+        thumbnail: 'https://img.example/frieren.jpg',
+        link: 'https://aw.example/frieren',
+        genres: [],
+      },
+    ]);
+
+    AppStorage.recordSyncMutation('favorites', {
+      id: 'dandadan.xyz99',
+      title: 'Dandadan',
+      thumbnail: 'https://img.example/dandadan.jpg',
+      updatedAt: now - 1000,
+    });
+    AppStorage.recordSyncMutation('continueWatching', {
+      animeId: 'one-piece.op123',
+      title: 'One Piece',
+      episodeNumber: 1122,
+      totalEpisodes: '?',
+      position: 310,
+      duration: 1440,
+      percentage: 22,
+      isCaughtUp: false,
+      updatedAt: now - 2000,
+    });
+    AppStorage.recordSyncMutation('watchHistory', {
+      animeId: 'solo-leveling.sl001',
+      title: 'Solo Leveling',
+      episodeNumber: 12,
+      position: 1440,
+      duration: 1440,
+      progressPercent: 100,
+      isCompleted: true,
+      updatedAt: now - 3000,
+    });
+    AppStorage.recordSyncMutation('watchProgress', {
+      animeId: 'bleach-tybw.bl99',
+      animeTitle: 'Bleach TYBW',
+      episodeNumber: 5,
+      totalEpisodes: 13,
+      currentTime: 600,
+      duration: 1440,
+      percentage: 42,
+      isCompleted: false,
+      updatedAt: now - 4000,
+    });
+    AppStorage.recordSyncMutation('searchHistory', {
+      query: 'Vinland Saga',
+      timestamp: now - 5000,
+    });
+    AppStorage.recordSyncMutation('sharedSettings', {
+      endingThresholdSeconds: 0,
+      preferredQuality: '1080p',
+      autoplayNext: false,
+      customDomain: 'https://mirror.example.org',
+      aniSkipSettings: { introMode: 'auto', outroMode: 'manual' },
+      themeSettings: { family: 'oled', mode: 'dark', customThemes: [{ id: 'c1' }] },
+      notificationSettings: { enabled: false },
+      confirmSingleEpisodeDownload: true,
+      malSettings: { autoSyncMode: 'episodes' },
+      'player.brightness': 0.5, // excluded key must not appear in details
+    });
+    AppStorage.recordSyncMutation('malAuth', {
+      username: 'g4s_user',
+      updatedAt: now - 6000,
+    });
+
+    AppStorage.recordSyncDeletions([
+      { type: 'favorite', key: 'frieren.abc12', deletedAt: now - 500 },
+      { type: 'watch_progress', key: 'attack-on-titan.aot77:4', deletedAt: now - 1500 },
+      { type: 'search_history', key: 'Naruto', deletedAt: now - 2500 },
+      { type: 'mal_auth', key: 'default', deletedAt: now - 7000 },
+    ]);
+
+    // Re-add mal_auth deletion separately won't cancel older malAuth mutation (newer mutation kept)
+    const status = SyncManager.getStatus();
+    const snapshot = SyncManager.getPendingChanges();
+    assert.equal(snapshot.pendingCount, status.pendingCount);
+
+    const built = buildPendingSyncEntries(snapshot);
+    assert.equal(built.totalCount, snapshot.pendingCount);
+    assert.equal(built.mutationCount + built.deletionCount, built.totalCount);
+
+    const favDel = built.entries.find((e) => e.category === 'favorites' && e.action === 'delete');
+    assert(favDel, 'Deve includere rimozione preferito');
+    assert.equal(favDel.title, 'Frieren');
+    assert.equal(favDel.thumbnail, 'https://img.example/frieren.jpg');
+
+    const wpDel = built.entries.find((e) => e.category === 'watchProgress' && e.action === 'delete');
+    assert(wpDel, 'Deve includere rimozione progresso');
+    assert.equal(wpDel.title, 'ATTACK ON TITAN');
+    assert(wpDel.subtitle.includes('EP. 4'));
+
+    const cwMut = built.entries.find((e) => e.category === 'continueWatching' && e.action === 'upsert');
+    assert(cwMut, 'Deve includere riprendi a guardare');
+    assert(cwMut.subtitle.includes('EP. 1122/?'));
+    assert(cwMut.subtitle.includes('05:10 / 24:00 (22%)'));
+
+    const histMut = built.entries.find((e) => e.category === 'watchHistory' && e.action === 'upsert');
+    assert(histMut && histMut.subtitle.includes('COMPLETATO'));
+
+    const settingsMut = built.entries.find((e) => e.category === 'sharedSettings' && e.action === 'upsert');
+    assert(settingsMut && Array.isArray(settingsMut.details));
+    assert(settingsMut.details.includes('SOGLIA FINALE: OFF'));
+    assert(settingsMut.details.includes('QUALITÀ PREFERITA: 1080P'));
+    assert(settingsMut.details.includes('AUTOPLAY PROSSIMO: OFF'));
+    assert(settingsMut.details.includes('DOMINIO PERSONALIZZATO: MIRROR.EXAMPLE.ORG'));
+    assert(settingsMut.details.includes('ANISKIP: INTRO AUTO, OUTRO MANUAL'));
+    assert(settingsMut.details.includes('TEMA: OLED (DARK) • 1 CUSTOM'));
+    assert(settingsMut.details.includes('NOTIFICHE: OFF'));
+    assert(settingsMut.details.includes('CONFERMA DOWNLOAD SINGOLO: ON'));
+    assert(settingsMut.details.includes('MYANIMELIST: AUTO-SYNC EPISODES'));
+    assert(!settingsMut.details.some((d) => d.includes('BRIGHTNESS')));
+
+    assert.equal(
+      filterPendingSyncEntries(built.entries, 'upsert').length,
+      built.mutationCount
+    );
+    assert.equal(
+      filterPendingSyncEntries(built.entries, 'delete').length,
+      built.deletionCount
+    );
+    assert.equal(formatDurationClock(3725), '1:02:05');
+    assert.equal(humanizeAnimeSlug('re-zero-2.z9x8'), 'RE ZERO 2');
+
+    // Static architecture & safety checks
+    const modalSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/components/settings/SyncPendingChangesModal.tsx'),
+      'utf-8'
+    );
+    const utilsSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/components/settings/sync-pending-utils.ts'),
+      'utf-8'
+    );
+    const stylesSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/components/settings/sync-pending.styles.ts'),
+      'utf-8'
+    );
+    const syncCardSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/components/settings/SyncSettingsCard.tsx'),
+      'utf-8'
+    );
+
+    for (const [name, src] of [
+      ['SyncPendingChangesModal.tsx', modalSrc],
+      ['sync-pending-utils.ts', utilsSrc],
+      ['sync-pending.styles.ts', stylesSrc],
+    ]) {
+      assert(!src.includes('Alert.alert'), `${name} non deve usare Alert.alert`);
+      assert(!src.includes('@expo/ui'), `${name} non deve importare @expo/ui`);
+      assert(!/from ['"]node:/.test(src), `${name} non deve importare moduli node:*`);
+      assert(!/\bvalue=\{/.test(src), `${name} non deve usare TextInput controllati`);
+      assert(!src.includes('animationType="slide"'), `${name} non deve usare animationType="slide"`);
+    }
+    assert(modalSrc.includes('useBottomSheetDragDismiss'), 'Modale deve usare useBottomSheetDragDismiss');
+    assert(modalSrc.includes('dragStripHandlers'), 'Modale deve esporre dragStripHandlers');
+    assert(modalSrc.includes('headerPanHandlers'), 'Modale deve esporre headerPanHandlers');
+    assert(modalSrc.includes('FlashList'), 'Modale deve virtualizzare con FlashList');
+    assert(stylesSrc.includes('minHeight: 44'), 'Stili modale devono garantire touch target >= 44dp');
+    assert(syncCardSrc.includes('SyncPendingChangesModal'), 'SyncSettingsCard deve montare SyncPendingChangesModal');
+    assert(syncCardSrc.includes('setIsPendingModalOpen(true)'), 'SyncSettingsCard deve aprire il dettaglio al tap');
+
+    resetStorage();
+    console.log('✓ Pending changes snapshot, formatter, filters & modal architecture checks OK');
   }
 
   console.log('\n🎉 TUTTI I TEST SETTINGS SYNC VERIFICATION SUPERATI!\n');
